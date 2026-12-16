@@ -3,18 +3,14 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>eu.exelban.Stats.SMC.Helper</string>
-	<key>CFBundleName</key>
-	<string>eu.exelban.Stats.SMC.Helper</string>
-	<key>CFBundleShortVersionString</key>
-	<string>1.2.1</string>
-	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>net.breatheoften.macstats.SMC.Helper</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
-	<key>SMAuthorizedClients</key>
-	<array>
-		<string>anchor apple generic and identifier &quot;eu.exelban.Stats&quot; and (certificate leaf[field.1.2.840.113635.100.6.1.9] /* exists */ or certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = RP2S87B72W)</string>
-	</array>
+	<key>CFBundleName</key>
+	<string>net.breatheoften.macstats.SMC.Helper</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.11.0</string>
+	<key>CFBundleVersion</key>
+	<string>15</string>
 </dict>
 </plist>

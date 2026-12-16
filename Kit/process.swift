@@ -1,120 +1,12 @@
-//
-//  process.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 05/01/2024
-//  Using Swift 5.0
-//  Running on macOS 14.3
-//
-//  Copyright © 2024 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 
-public protocol Process_p {
+nonisolated public protocol Process_p: Sendable {
     var pid: Int { get }
     var name: String { get }
-    var icon: NSImage { get }
+    @MainActor var icon: NSImage { get }
 }
 
 public typealias ProcessHeader = (title: String, color: NSColor?)
-
-public class ProcessesView: NSStackView {
-    public var count: Int {
-        self.list.count
-    }
-    
-    private let values: [ProcessHeader]
-    private let showPID: Bool
-    private let showChart: Bool
-    private var list: [ProcessView] = []
-    private var header: ProcessView? = nil
-    private var windowObserver: NSObjectProtocol? = nil
-    
-    public init(frame: NSRect = .zero, values: [ProcessHeader], n: Int = 0, showPID: Bool = false, showChart: Bool = false) {
-        self.values = values
-        self.showPID = showPID
-        self.showChart = showChart
-        
-        super.init(frame: frame)
-        
-        self.orientation = .vertical
-        self.distribution = .fill
-        self.setHuggingPriority(.required, for: .horizontal)
-        self.spacing = 0
-        
-        let header = self.makeRow(header: true)
-        self.addArrangedSubview(header)
-        self.header = header
-        self.setNumberOfProcesses(n)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    deinit {
-        if let observer = self.windowObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-    }
-    
-    public override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        
-        if let observer = self.windowObserver {
-            NotificationCenter.default.removeObserver(observer)
-            self.windowObserver = nil
-        }
-        self.setLock(false)
-        if let window = self.window {
-            self.windowObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
-                self?.setLock(false)
-            }
-        }
-    }
-    
-    public override func viewDidHide() {
-        super.viewDidHide()
-        self.setLock(false)
-    }
-    
-    private func makeRow(header: Bool = false, alternate: Bool = false) -> ProcessView {
-        let detailed = self.showPID || self.showChart
-        let size = CGSize(width: self.frame.width > 0 ? self.frame.width : 264, height: detailed ? (header ? 24 : 28) : ProcessView.height)
-        return ProcessView(size: size, values: self.values, showPID: self.showPID, showChart: self.showChart, header: header, alternate: detailed && alternate)
-    }
-    
-    public func setNumberOfProcesses(_ n: Int) {
-        let count = max(n, 0)
-        while self.list.count > count {
-            self.list.removeLast().removeFromSuperview()
-        }
-        for i in self.list.count..<count {
-            let view = self.makeRow(alternate: i % 2 == 0)
-            self.addArrangedSubview(view)
-            self.list.append(view)
-        }
-    }
-    
-    public func setLock(_ newValue: Bool) {
-        self.list.forEach{ $0.setLock(newValue) }
-    }
-    
-    public func clear(_ symbol: String = "") {
-        self.list.forEach{ $0.clear(symbol) }
-    }
-    
-    public func set(_ idx: Int, _ process: Process_p?, _ values: [String], usage: ColorValue? = nil) {
-        if self.list.indices.contains(idx) {
-            self.list[idx].set(process, values, usage: usage)
-        }
-    }
-    
-    public func setColor(_ idx: Int, _ newColor: NSColor) {
-        self.header?.setColor(idx, newColor)
-    }
-}
 
 public class ProcessView: NSStackView {
     static let height: CGFloat = 22
@@ -383,7 +275,7 @@ public class ProcessView: NSStackView {
     
     @objc private func kill() {
         if let pid = self.pid, pid > 0 {
-            _ = syncShell("kill -9 \(pid)")
+            _ = Darwin.kill(pid_t(pid), SIGKILL)
             self.clear()
         }
     }

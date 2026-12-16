@@ -1,14 +1,3 @@
-//
-//  CombinedView.swift
-//  Stats
-//
-//  Created by Serhiy Mytrovtsiy on 09/01/2023
-//  Using Swift 5.0
-//  Running on macOS 13.1
-//
-//  Copyright © 2023 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 
@@ -79,7 +68,7 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(self.listenForModuleRearrrange), name: .moduleRearrange, object: nil)
     }
     
-    deinit {
+    isolated deinit {
         if let monitor = self.clickMonitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -136,9 +125,12 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         
         let visibleModules = self.activeModules.filter({ !$0.menuBar.activeWidgets.isEmpty })
         var w: CGFloat = 0
+        // Each module's view has its own padding (Constants.Widget.spacing) at both ends, made for a
+        // module alone in the menu bar. Side by side, only the spacing setting separates them.
+        let padding = Constants.Widget.spacing
         visibleModules.enumerated().forEach { (i, m) in
             if i != 0 {
-                w += self.spacing
+                w += self.separator ? self.spacing : self.spacing - 2*padding
                 if self.separator {
                     self.view.addSubview(SeparatorLineView(frame: NSRect(x: w, y: 3, width: 1, height: Constants.Widget.height-6)))
                     w += 3 + self.spacing
@@ -234,6 +226,12 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: userInfo)
     }
     
+    // Opens the combined popup and pins it (`--open-popup Combined`).
+    internal func openPinnedPopup() {
+        self.togglePopup()
+        self.popup?.pin()
+    }
+
     private func togglePopup() {
         guard let item = self.menuBarItem, let window = item.button?.window else { return }
         

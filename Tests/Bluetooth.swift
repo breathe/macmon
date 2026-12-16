@@ -1,17 +1,7 @@
-//
-//  Bluetooth.swift
-//  Tests
-//
-//  Created by Serhiy Mytrovtsiy on 04/10/2026.
-//  Using Swift 6.0.
-//  Running on macOS 27.0.
-//
-//  Copyright © 2026 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import XCTest
 import Cocoa
 import Kit
+import CoreBluetooth
 
 @testable import Bluetooth
 
@@ -73,39 +63,49 @@ class BluetoothTests: XCTestCase {
     }
     
     func testDeviceReplacementAtSameCount() {
-        let popup = Popup()
         let settings = Settings()
         let notifications = Notifications(.bluetooth)
         let transitions = [["bluetooth", "mouse"], ["usb", "mouse"], ["bluetooth", "mouse"], ["mouse"], [], ["usb"]]
-        
-        func controlIds(_ view: NSView) -> [String] {
-            var ids: [String] = []
-            if let control = view as? NSControl, let id = control.identifier {
-                ids.append(id.rawValue)
-            }
-            view.subviews.forEach { ids.append(contentsOf: controlIds($0)) }
-            return ids
-        }
-        
         for addresses in transitions {
             let list = addresses.map({ self.device(address: $0, name: $0) })
-            popup.batteryCallback(list)
             settings.setList(list)
             notifications.callback(list)
-            
-            let rows = popup.subviews.compactMap({ $0 as? BLEView })
-            XCTAssertEqual(rows.count, addresses.count)
-            XCTAssertEqual(Set(rows.map({ $0.address })), Set(addresses))
-            
-            for view in [settings as NSView, notifications as NSView] {
-                let sections = view.subviews.compactMap({ $0 as? PreferencesSection })
-                XCTAssertEqual(sections.count, 1)
-                guard let section = sections.first else { continue }
-                let ids = controlIds(section)
-                XCTAssertEqual(ids.count, addresses.count)
-                XCTAssertEqual(Set(ids), Set(addresses))
-                XCTAssertEqual(section.isHidden, addresses.isEmpty)
-            }
+            XCTAssertEqual(settings.model.devices.map(\.id), addresses)
+            XCTAssertEqual(notifications.model.devices.map(\.id), addresses)
         }
+    }
+    
+    // Reads real devices; only checks that whatever is found is well formed.
+    @MainActor
+    func testReaderReadsDevices() {
+        let got = expectation(description: "devices")
+        var value: [BLEDevice]?
+        var count = 0
+        let reader = DevicesReader { list in
+            guard let list else { return }
+            count += 1
+            if count == 2 { value = list; got.fulfill() }
+        }
+        reader.initStoreValues(title: "Bluetooth")
+        reader.unlock()
+        reader.start()
+        wait(for: [got], timeout: 15)
+        reader.stop()
+        let devices = value ?? []
+        print("Bluetooth (permission \(CBManager.authorization.rawValue)):", devices.map { "\($0.name) connected=\($0.isConnected) \($0.batteryLevel.map { "\($0.key) \($0.value)%" })" })
+        XCTAssertTrue(devices.allSatisfy { $0.batteryLevel.allSatisfy { (0...100).contains(Int($0.value) ?? -1) } })
+    }
+    
+    @MainActor
+    func testPopupRenders() throws {
+        let model = BluetoothPopupModel()
+        model.devices = [
+            BLEDevice(address: "a", name: "Magic Keyboard with Touch ID", uuid: nil, RSSI: 100, batteryLevel: [BLEBattery(key: "battery", value: "82")], isConnected: true, isPaired: true),
+            BLEDevice(address: "b", name: "AirPods Pro", uuid: nil, RSSI: 100, batteryLevel: [
+                BLEBattery(key: "case", value: "64", charging: true), BLEBattery(key: "left", value: "91"), BLEBattery(key: "right", value: "12")
+            ], isConnected: true, isPaired: true),
+            BLEDevice(address: "c", name: "Magic Mouse", uuid: nil, RSSI: 100, batteryLevel: [], isConnected: false, isPaired: true)
+        ]
+        try renderSnapshot(BluetoothPopupView(model: model), name: "bluetooth-popup")
     }
 }

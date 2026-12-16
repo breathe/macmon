@@ -1,0 +1,13 @@
+macmon
+Copyright (c) 2026 The macmon Developers
+
+macmon is derived from Stats (https://github.com/exelban/stats), a macOS menu-bar
+system monitor by Serhiy Mytrovtsiy, released under the MIT License:
+
+    Copyright (c) 2019 Serhiy Mytrovtsiy
+
+Development started from Stats v3.1.1 (plus three later popup commits) and has
+since gone its own way; FORK.md lists what was removed and changed. Many source
+files began as Stats files and still contain his code. Their per-file copyright
+headers were removed in favour of this notice and LICENSE, which carries his
+copyright line and the MIT permission notice that cover all of them.

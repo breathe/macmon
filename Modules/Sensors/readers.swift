@@ -1,43 +1,44 @@
-//
-//  readers.swift
-//  Sensors
-//
-//  Created by Serhiy Mytrovtsiy on 17/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
+import Synchronization
 
-internal class SensorsReader: Reader<Sensors_List> {
+// SMC sensors (temperature, voltage, current, power, fans), optional HID temperature sensors, and
+// CPU/GPU/ANE/DRAM power from IOReport energy counters.
+nonisolated internal final class SensorsReader: Reader<Sensors_List>, @unchecked Sendable {
+    // @unchecked Sendable: mutable state is in `state`; the IOReport channels and subscription are
+    // created once in init and only read after.
     static let HIDtypes: [SensorType] = [.temperature, .voltage]
     
-    internal var list: Sensors_List = Sensors_List()
+    private struct State {
+        var sensors: [Sensor_p] = []
+        var unknownSensorsState: Bool
+        var lastRead: TimeInterval = ProcessInfo.processInfo.systemUptime
+        var energy: (CPU: Double, GPU: Double, ANE: Double, RAM: Double, PCI: Double) = (0, 0, 0, 0, 0)
+        var lastIOSensorsRead: Date?
+    }
     
-    private var lastRead: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private let state: Mutex<State>
     private let firstRead: TimeInterval = ProcessInfo.processInfo.systemUptime
-    private var lastIOSensorsRead: Date? = nil
+    private let channels: CFMutableDictionary?
+    private let subscription: IOReportSubscriptionRef?
     
     private var HIDState: Bool {
         Store.shared.bool(key: "Sensors_hid", defaultValue: false)
     }
-    private var unknownSensorsState: Bool
     
-    private var channels: CFMutableDictionary? = nil
-    private var subscription: IOReportSubscriptionRef? = nil
-    private var powers: (CPU: Double, GPU: Double, ANE: Double, RAM: Double, PCI: Double) = (0.0, 0.0, 0.0, 0.0, 0.0)
+    // The sensors found so far, with their latest values.
+    var sensorsList: [Sensor_p] {
+        self.state.withLock { $0.sensors }
+    }
     
-    init(callback: @escaping (T?) -> Void = {_ in }) {
-        self.unknownSensorsState = Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
-        super.init(.sensors, callback: callback)
-        
-        self.channels = self.getChannels()
+    init(callback: @escaping @MainActor @Sendable (Sensors_List?) -> Void = { _ in }) {
+        self.state = Mutex(State(unknownSensorsState: Store.shared.bool(key: "Sensors_unknown", defaultValue: false)))
+        let channels = SensorsReader.getChannels()
         var dict: Unmanaged<CFMutableDictionary>?
-        self.subscription = IOReportCreateSubscription(nil, self.channels, &dict, 0, nil)
+        self.subscription = IOReportCreateSubscription(nil, channels, &dict, 0, nil)
         dict?.release()
+        self.channels = channels
+        super.init(.sensors, callback: callback)
         
         let sensors = self.sensors()
         self.updateSensorList { _ in sensors }
@@ -63,15 +64,7 @@ internal class SensorsReader: Reader<Sensors_List> {
     }
     
     private func updateSensorList(_ transform: ([Sensor_p]) -> [Sensor_p]) {
-        self.list.update { current in
-            let sensors = transform(current)
-            var names: [String: String] = [:]
-            for sensor in sensors where sensor.group != .unknown && names[sensor.key] == nil {
-                names[sensor.key] = sensor.name
-            }
-            SystemStats.shared.setSensorNames(names)
-            return sensors
-        }
+        self.state.withLock { $0.sensors = transform($0.sensors) }
     }
     
     private func sensors() -> [Sensor_p] {
@@ -147,23 +140,21 @@ internal class SensorsReader: Reader<Sensors_List> {
             return true
         })
         
-        #if arch(arm64)
         if self.HIDState {
             results += self.initHIDSensors()
         }
         results += self.initIOSensors()
-        #endif
         results += self.initCalculatedSensors(results)
         
         return results
     }
     
     public override func read() {
-        var sensors = self.list.sensors
+        var (sensors, unknownSensorsState) = self.state.withLock { ($0.sensors, $0.unknownSensorsState) }
         
         for i in sensors.indices {
             guard sensors[i].group != .hid && !sensors[i].isComputed else { continue }
-            if !self.unknownSensorsState && sensors[i].group == .unknown { continue }
+            if !unknownSensorsState && sensors[i].group == .unknown { continue }
             
             var newValue = SMC.shared.getValue(sensors[i].key) ?? 0
             if sensors[i].type == .temperature && sensors[i].group == .CPU &&
@@ -177,7 +168,6 @@ internal class SensorsReader: Reader<Sensors_List> {
         var gpuSensors = sensors.filter({ $0.group == .GPU && $0.type == .temperature && $0.average }).map{ $0.value }
         let fanSensors = sensors.filter({ $0.type == .fan && !$0.isComputed })
         
-        #if arch(arm64)
         if self.HIDState {
             for typ in SensorsReader.HIDtypes {
                 let (page, usage, type) = self.m1Preset(type: typ)
@@ -225,7 +215,6 @@ internal class SensorsReader: Reader<Sensors_List> {
                 sensors[idx].value = pci
             }
         }
-        #endif
         
         if !cpuSensors.isEmpty {
             if let idx = sensors.firstIndex(where: { $0.key == "Average CPU" }) {
@@ -262,7 +251,10 @@ internal class SensorsReader: Reader<Sensors_List> {
         
         if let PSTRSensor = sensors.first(where: { $0.key == "PSTR"}), PSTRSensor.value > 0 {
             let now = ProcessInfo.processInfo.systemUptime
-            let sinceLastRead = now - self.lastRead
+            let sinceLastRead = now - self.state.withLock { state in
+                defer { state.lastRead = now }
+                return state.lastRead
+            }
             let sinceFirstRead = now - self.firstRead
             
             if let totalIdx = sensors.firstIndex(where: {$0.key == "Total System Consumption"}), sinceLastRead > 0 {
@@ -271,8 +263,6 @@ internal class SensorsReader: Reader<Sensors_List> {
                     sensors[avgIdx].value = sensors[totalIdx].value * 3600 / sinceFirstRead
                 }
             }
-            
-            self.lastRead = now
         }
         
         // cut off low dc in voltage
@@ -284,18 +274,18 @@ internal class SensorsReader: Reader<Sensors_List> {
             sensors[idx].value = 0
         }
         
+        // Sensors may have been added or removed (HID toggle) while reading; update only what's there.
         let updated = Dictionary(sensors.map{ ($0.key, $0) }, uniquingKeysWith: { (first, _) in first })
-        self.list.update { current in
-            var list = current
-            for i in list.indices {
-                if let sensor = updated[list[i].key] {
-                    list[i] = sensor
+        let list = self.state.withLock { state in
+            for i in state.sensors.indices {
+                if let sensor = updated[state.sensors[i].key] {
+                    state.sensors[i] = sensor
                 }
             }
-            return list
+            return state.sensors
         }
         
-        self.callback(self.list)
+        self.callback(Sensors_List(list))
     }
     
     private func initCalculatedSensors(_ sensors: [Sensor_p]) -> [Sensor_p] {
@@ -304,12 +294,10 @@ internal class SensorsReader: Reader<Sensors_List> {
         var cpuSensors = sensors.filter({ $0.group == .CPU && $0.type == .temperature && $0.average }).map{ $0.value }
         var gpuSensors = sensors.filter({ $0.group == .GPU && $0.type == .temperature && $0.average }).map{ $0.value }
         
-        #if arch(arm64)
         if self.HIDState {
             cpuSensors += sensors.filter({ $0.key.hasPrefix("pACC MTR Temp") || $0.key.hasPrefix("eACC MTR Temp") }).map{ $0.value }
             gpuSensors += sensors.filter({ $0.key.hasPrefix("GPU MTR Temp") }).map{ $0.value }
         }
-        #endif
         
         let fanSensors = sensors.filter({ $0.type == .fan && !$0.isComputed })
         
@@ -329,7 +317,7 @@ internal class SensorsReader: Reader<Sensors_List> {
         }
         if !fanSensors.isEmpty && fanSensors.count > 1 {
             if let f = fanSensors.max(by: { $0.value < $1.value }) as? Fan {
-                list.append(Fan(id: -1, key: "Fastest fan", name: "Fastest fan", minSpeed: f.minSpeed, maxSpeed: f.maxSpeed, value: f.value, mode: .automatic, isComputed: true))
+                list.append(Fan(id: -1, key: "Fastest fan", name: "Fastest fan", minSpeed: f.minSpeed, maxSpeed: f.maxSpeed, value: f.value, isComputed: true))
             }
         }
         
@@ -353,20 +341,20 @@ internal class SensorsReader: Reader<Sensors_List> {
     }
     
     public func unknownCallback() {
-        self.unknownSensorsState = Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
+        let state = Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
+        self.state.withLock { $0.unknownSensorsState = state }
     }
 }
 
 // MARK: - Fans
 
-extension SensorsReader {
+nonisolated extension SensorsReader {
     private func loadFans(_ count: Int) -> [Sensor_p] {
         debug("Found \(Int(count)) fans", log: self.log)
         
         var list: [Fan] = []
         for i in 0..<Int(count) {
             var name = SMC.shared.getStringValue("F\(i)ID")
-            var mode: FanMode
             
             if name == nil && count == 2 {
                 switch i {
@@ -378,56 +366,23 @@ extension SensorsReader {
                 }
             }
             
-            if let md = SMC.shared.getValue(SMC.shared.fanModeKey(i)), let parsed = FanMode(rawValue: Int(md)) {
-                mode = parsed.isAutomatic ? .automatic : parsed
-            } else {
-                mode = self.getFanMode(i)
-            }
-            
             list.append(Fan(
                 id: i,
                 key: "F\(i)Ac",
                 name: name ?? "\(localizedString("Fan")) #\(i)",
                 minSpeed: SMC.shared.getValue("F\(i)Mn") ?? 1,
                 maxSpeed: SMC.shared.getValue("F\(i)Mx") ?? 1,
-                value: SMC.shared.getValue("F\(i)Ac") ?? 0,
-                mode: mode
+                value: SMC.shared.getValue("F\(i)Ac") ?? 0
             ))
         }
         
         return list
     }
-    
-    private func getFanMode(_ id: Int) -> FanMode {
-        #if arch(arm64)
-        // Apple Silicon: Read F%dMd directly
-        // Mode values: 0 = auto, 1 = manual, 3 = system (treated as auto for UI)
-        let modeValue = Int(SMC.shared.getValue(SMC.shared.fanModeKey(id)) ?? 0)
-        return modeValue == 1 ? .forced : .automatic
-        #else
-        // Legacy Intel: Use FS! bitmask
-        // Bitmask: 0 = all auto, 1 = fan 0 forced, 2 = fan 1 forced, 3 = both forced
-        let fansMode: Int = Int(SMC.shared.getValue("FS! ") ?? 0)
-        var mode: FanMode = .automatic
-        
-        if fansMode == 0 {
-            mode = .automatic
-        } else if fansMode == 3 {
-            mode = .forced
-        } else if fansMode == 1 && id == 0 {
-            mode = .forced
-        } else if fansMode == 2 && id == 1 {
-            mode = .forced
-        }
-        
-        return mode
-        #endif
-    }
 }
 
 // MARK: - HID sensors
 
-extension SensorsReader {
+nonisolated extension SensorsReader {
     private func m1Preset(type: SensorType) -> (Int32, Int32, Int32) {
         var page: Int32 = 0
         var usage: Int32 = 0
@@ -542,8 +497,8 @@ extension SensorsReader {
 
 // MARK: - Apple Silicon power sensors
 
-extension SensorsReader {
-    private func getChannels() -> CFMutableDictionary? {
+nonisolated extension SensorsReader {
+    private static func getChannels() -> CFMutableDictionary? {
         let channelNames: [(String, String?)] = [("Energy Model", nil)]
         
         var channels: [CFDictionary] = []
@@ -592,12 +547,8 @@ extension SensorsReader {
         let items = channelsList as CFArray
         let now = Date()
         
-        let prevCPU = self.powers.CPU
-        let prevGPU = self.powers.GPU
-        let prevANE = self.powers.ANE
-        let prevRAM = self.powers.RAM
-        let prevPCI = self.powers.PCI
-        
+        // Cumulative energy per component, converted to the unit `power(_:)` expects.
+        var energy: (CPU: Double, GPU: Double, ANE: Double, RAM: Double, PCI: Double) = (0, 0, 0, 0, 0)
         for i in 0..<CFArrayGetCount(items) {
             let dict = CFArrayGetValueAtIndex(items, i)
             let item = unsafeBitCast(dict, to: CFDictionary.self)
@@ -610,30 +561,33 @@ extension SensorsReader {
             let value = Double(IOReportSimpleGetIntegerValue(item, 0))
             
             if channel.hasSuffix("CPU Energy") {
-                self.powers.CPU = value.power(unit)
+                energy.CPU = value.power(unit)
             } else if channel.hasSuffix("GPU Energy") {
-                self.powers.GPU = value.power(unit)
+                energy.GPU = value.power(unit)
             } else if channel.starts(with: "ANE") {
-                self.powers.ANE = value.power(unit)
+                energy.ANE = value.power(unit)
             } else if channel.starts(with: "DRAM") {
-                self.powers.RAM = value.power(unit)
+                energy.RAM = value.power(unit)
             } else if channel.starts(with: "PCI") && channel.hasSuffix("Energy") {
-                self.powers.PCI = value.power(unit)
+                energy.PCI = value.power(unit)
             }
         }
         
-        guard let lastIOSensorsRead = self.lastIOSensorsRead else {
-            self.lastIOSensorsRead = now
-            return (0, 0, 0, 0, 0)
+        let (previous, last) = self.state.withLock { state in
+            defer {
+                state.energy = energy
+                state.lastIOSensorsRead = now
+            }
+            return (state.energy, state.lastIOSensorsRead)
         }
-        let elapsed = now.timeIntervalSince(lastIOSensorsRead)
-        defer { self.lastIOSensorsRead = now }
+        guard let last else { return (0, 0, 0, 0, 0) }
+        let elapsed = now.timeIntervalSince(last)
         return (
-            Self.appleSiliconPower(currentEnergy: self.powers.CPU, previousEnergy: prevCPU, elapsed: elapsed),
-            Self.appleSiliconPower(currentEnergy: self.powers.GPU, previousEnergy: prevGPU, elapsed: elapsed),
-            Self.appleSiliconPower(currentEnergy: self.powers.ANE, previousEnergy: prevANE, elapsed: elapsed),
-            Self.appleSiliconPower(currentEnergy: self.powers.RAM, previousEnergy: prevRAM, elapsed: elapsed),
-            Self.appleSiliconPower(currentEnergy: self.powers.PCI, previousEnergy: prevPCI, elapsed: elapsed)
+            Self.appleSiliconPower(currentEnergy: energy.CPU, previousEnergy: previous.CPU, elapsed: elapsed),
+            Self.appleSiliconPower(currentEnergy: energy.GPU, previousEnergy: previous.GPU, elapsed: elapsed),
+            Self.appleSiliconPower(currentEnergy: energy.ANE, previousEnergy: previous.ANE, elapsed: elapsed),
+            Self.appleSiliconPower(currentEnergy: energy.RAM, previousEnergy: previous.RAM, elapsed: elapsed),
+            Self.appleSiliconPower(currentEnergy: energy.PCI, previousEnergy: previous.PCI, elapsed: elapsed)
         )
     }
 }

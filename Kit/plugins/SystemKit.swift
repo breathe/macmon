@@ -1,19 +1,6 @@
-//
-//  SystemKit.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 13/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 
-public enum Platform: String, Codable {
-    case intel
-    
+nonisolated public enum Platform: String, Codable, Sendable {
     case m1
     case m1Pro
     case m1Max
@@ -58,7 +45,7 @@ public enum Platform: String, Codable {
     
     public var generation: Int {
         switch self {
-        case .intel, .a18Pro: return 0
+        case .a18Pro: return 0
         case .m1, .m1Pro, .m1Max, .m1Ultra: return 1
         case .m2, .m2Pro, .m2Max, .m2Ultra: return 2
         case .m3, .m3Pro, .m3Max, .m3Ultra: return 3
@@ -96,11 +83,11 @@ public enum Platform: String, Codable {
     }
     
     public static var all: [Platform] {
-        return apple + [.intel]
+        return apple
     }
 }
 
-public enum deviceType: String {
+nonisolated public enum deviceType: String, Sendable {
     case unknown
     case macMini
     case macPro
@@ -117,14 +104,14 @@ public enum deviceType: String {
     }
 }
 
-public enum coreType: Int, Codable {
+nonisolated public enum coreType: Int, Codable, Sendable {
     case unknown = -1
     case efficiency = 1
     case performance = 2
     case `super` = 3
 }
 
-public struct model_s {
+nonisolated public struct model_s: @unchecked Sendable { // NSImage icon: set once, never mutated
     public var id: String = ""
     public let name: String
     public let year: Int
@@ -132,18 +119,18 @@ public struct model_s {
     public var icon: NSImage = NSImage(named: NSImage.Name("imacPro"))!
 }
 
-public struct os_s {
+nonisolated public struct os_s: Sendable {
     public let name: String
     public let version: OperatingSystemVersion
     public let build: String
 }
 
-public struct core_s: Codable {
+nonisolated public struct core_s: Codable, Sendable {
     public var id: Int32
     public var type: coreType
 }
 
-public struct cpu_s: Codable {
+nonisolated public struct cpu_s: Codable, Sendable {
     public var name: String? = nil
     public var physicalCores: Int8? = nil
     public var logicalCores: Int8? = nil
@@ -156,7 +143,7 @@ public struct cpu_s: Codable {
     public var sCoreFrequencies: [Int32]? = nil
 }
 
-public struct dimm_s: Codable {
+nonisolated public struct dimm_s: Codable, Sendable {
     public var bank: Int? = nil
     public var channel: String? = nil
     public var type: String? = nil
@@ -164,11 +151,11 @@ public struct dimm_s: Codable {
     public var speed: String? = nil
 }
 
-public struct ram_s: Codable {
+nonisolated public struct ram_s: Codable, Sendable {
     public var dimms: [dimm_s] = []
 }
 
-public struct gpu_s: Codable {
+nonisolated public struct gpu_s: Codable, Sendable {
     public var id: String? = nil
     public var name: String? = nil
     public var vendor: String? = nil
@@ -177,26 +164,14 @@ public struct gpu_s: Codable {
     public var frequencies: [Int32]? = nil
 }
 
-public struct disk_s: Codable {
-    static let startupDiskInfo: [String: Any]? = {
-        guard let output = process(path: "/usr/sbin/diskutil", arguments: ["info", "-plist", "/"]),
-              let data = output.data(using: .utf8) else { return nil }
-        return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
-    }()
-    
-    public static var startupVolumeGroupID: String? {
-        guard let id = self.startupDiskInfo?["APFSVolumeGroupID"] as? String,
-              UUID(uuidString: id) != nil else { return nil }
-        return id
-    }
-    
+nonisolated public struct disk_s: Codable, Sendable {
     public var id: String? = nil
     public var name: String? = nil
     public var size: Int64? = nil
     public var fileSystem: String? = nil
 }
 
-public struct display_s: Codable {
+nonisolated public struct display_s: Codable, Sendable {
     public var id: String? = nil
     public var name: String? = nil
     public var resolution: CGSize? = nil
@@ -210,14 +185,14 @@ public struct display_s: Codable {
     public var serialNumber: String? = nil
 }
 
-public struct info_s {
+nonisolated public struct info_s: Sendable {
     public var cpu: cpu_s? = nil
     public var ram: ram_s? = nil
     public var gpu: [gpu_s]? = nil
     public var disk: [disk_s]? = nil
 }
 
-public struct device_s {
+nonisolated public struct device_s: Sendable {
     public var model: model_s = model_s(
         name: localizedString("Unknown"),
         year: Calendar.current.component(.year, from: Date()),
@@ -230,13 +205,17 @@ public struct device_s {
     public var os: os_s? = nil
     public var info: info_s = info_s()
     public var platform: Platform? = nil
-    public var display: [display_s]? = nil
 }
 
-public class SystemKit {
+// Hardware and OS facts gathered once at startup. `device` is only written during init, so the
+// object can be read from any thread.
+nonisolated public final class SystemKit: @unchecked Sendable {
     public static let shared = SystemKit()
     
-    public var device: device_s = device_s()
+    public private(set) var device: device_s = device_s()
+    
+    // Display configuration changes at runtime and NSScreen is main-actor only, so it is read on demand.
+    @MainActor public var displays: [display_s]? { self.getDisplayInfo() }
     
     public init() {
         let (modelID, serialNumber) = self.modelAndSerialNumber()
@@ -251,11 +230,7 @@ public class SystemKit {
             self.device.model = model
         }
         
-        #if arch(x86_64)
-        self.device.arch = "x86_64"
-        #elseif arch(arm64)
         self.device.arch = "arm64"
-        #endif
         
         self.device.bootDate = self.bootDate()
         
@@ -275,7 +250,6 @@ public class SystemKit {
         self.device.info.ram = self.getRamInfo()
         self.device.info.gpu = self.getGPUInfo()
         self.device.info.disk = self.getDiskInfo()
-        self.device.display = self.getDisplayInfo()
     }
     
     public func getModelID() -> String? {
@@ -334,7 +308,7 @@ public class SystemKit {
         sysctlbyname("machdep.cpu.brand_string", nil, &sizeOfName, nil, 0)
         var nameChars = [CChar](repeating: 0, count: sizeOfName)
         sysctlbyname("machdep.cpu.brand_string", &nameChars, &sizeOfName, nil, 0)
-        var name = String(cString: nameChars)
+        var name = String(decoding: nameChars.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         if !name.isEmpty {
             name = name.replacingOccurrences(of: "(TM)", with: "")
             name = name.replacingOccurrences(of: "(R)", with: "")
@@ -484,41 +458,16 @@ public class SystemKit {
         return (eCores, pCores, sCores, list)
     }
     
+    // The integrated GPU, from its IOKit accelerator.
     private func getGPUInfo() -> [gpu_s]? {
-        guard let res = process(path: "/usr/sbin/system_profiler", arguments: ["SPDisplaysDataType", "-json"]) else {
-            return nil
-        }
-        
-        var list: [gpu_s] = []
-        var i = 0
-        do {
-            if let json = try JSONSerialization.jsonObject(with: Data(res.utf8), options: []) as? [String: Any] {
-                if let arr = json["SPDisplaysDataType"] as? [[String: Any]] {
-                    for obj in arr {
-                        var gpu: gpu_s = gpu_s()
-                        gpu.id = "\(i)"
-                        
-                        gpu.name = obj["sppci_model"] as? String
-                        gpu.vendor = obj["spdisplays_vendor"] as? String
-                        gpu.cores = Int(obj["sppci_cores"] as? String ?? "")
-                        
-                        if let vram = obj["spdisplays_vram_shared"] as? String {
-                            gpu.vram = vram
-                        } else if let vram = obj["spdisplays_vram"] as? String {
-                            gpu.vram = vram
-                        }
-                        
-                        list.append(gpu)
-                        i += 1
-                    }
-                }
-            }
-        } catch let err as NSError {
-            error("error to parse system_profiler SPDisplaysDataType: \(err.localizedDescription)")
-            return nil
-        }
-        
-        return list
+        guard let service = SystemKit.firstService("AGXAccelerator") else { return nil }
+        defer { IOObjectRelease(service) }
+        var gpu = gpu_s()
+        gpu.id = "0"
+        gpu.name = SystemKit.registryString(service, "model")
+        gpu.vendor = "Apple"
+        gpu.cores = SystemKit.registryValue(service, "gpu-core-count") as? Int
+        return gpu.name == nil ? nil : [gpu]
     }
     
     private func getFrequencies(for platform: Platform?) -> ([Int32], [Int32], [Int32])? {
@@ -570,164 +519,58 @@ public class SystemKit {
         return (eFreq, pFreq, sFreq)
     }
     
+    // The startup volume.
     private func getDiskInfo() -> [disk_s]? {
-        var bootableDisks: [disk_s] = []
-        
-        guard let output = process(path: "/usr/sbin/diskutil", arguments: ["list", "-plist"]) else {
-            return nil
-        }
-        
-        do {
-            if let data = output.data(using: .utf8),
-               let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-               let allDisksAndPartitions = plist["AllDisksAndPartitions"] as? [[String: Any]] {
-               
-                for disk in allDisksAndPartitions {
-                    if let partitions = disk["Partitions"] as? [[String: Any]] {
-                        for partition in partitions {
-                            if let bootable = partition["Bootable"] as? Bool, bootable {
-                                var bootableDisk = disk_s()
-                                if let id = partition["DiskUUID"] as? String {
-                                    bootableDisk.id = id
-                                } else if let deviceIdentifier = partition["DeviceIdentifier"] as? String {
-                                    bootableDisk.id = "/dev/" + deviceIdentifier
-                                }
-                                if let volumeName = partition["VolumeName"] as? String {
-                                    bootableDisk.name = volumeName
-                                }
-                                if let size = partition["Size"] as? Int64 {
-                                    bootableDisk.size = size
-                                }
-                                if bootableDisk.id != nil {
-                                    bootableDisks.append(bootableDisk)
-                                }
-                            }
-                        }
-                    }
-                    
-                    if let contentType = disk["Content"] as? String, contentType == "Apple_APFS_Container" || contentType == "Apple_CoreStorage" {
-                        if let deviceIdentifier = disk["DeviceIdentifier"] as? String,
-                           let infoOutput = process(path: "/usr/sbin/diskutil", arguments: ["info", "-plist", deviceIdentifier]),
-                           let infoData = infoOutput.data(using: .utf8),
-                           let info = try PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any] {
-                            if let isBootDisk = info["BootableVolume"] as? Bool, isBootDisk {
-                                var bootableDisk = disk_s()
-                                if let id = info["DiskUUID"] as? String {
-                                    bootableDisk.id = id
-                                } else {
-                                    bootableDisk.id = "/dev/" + deviceIdentifier
-                                }
-                                if let name = info["VolumeName"] as? String {
-                                    bootableDisk.name = name
-                                } else if let name = disk["DeviceIdentifier"] as? String {
-                                    bootableDisk.name = name
-                                }
-                                
-                                if let size = disk["Size"] as? Int64 {
-                                    bootableDisk.size = size
-                                } else if let total = info["TotalSize"] as? Int64 {
-                                    bootableDisk.size = total
-                                }
-                                
-                                if bootableDisk.id != nil {
-                                    bootableDisks.append(bootableDisk)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch {
-            print("Error parsing diskutil output: \(error)")
-            return nil
-        }
-        
-        if bootableDisks.isEmpty {
-            if let startupDiskInfo = process(path: "/usr/sbin/diskutil", arguments: ["info", "-plist", "/"]) {
-                if let data = startupDiskInfo.data(using: .utf8),
-                   let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
-                    var bootDisk = disk_s()
-                    if let id = plist["DiskUUID"] as? String {
-                        bootDisk.id = id
-                    } else if let deviceNode = plist["DeviceNode"] as? String {
-                        bootDisk.id = deviceNode
-                    }
-                    if let volumeName = plist["VolumeName"] as? String {
-                        bootDisk.name = volumeName
-                    }
-                    if let totalSize = plist["TotalSize"] as? Int64 {
-                        bootDisk.size = totalSize
-                    }
-                    if let fileSystem = plist["FilesystemType"] as? String {
-                        bootDisk.fileSystem = fileSystem
-                    }
-                    if bootDisk.id != nil {
-                        bootableDisks.append(bootDisk)
-                    }
-                }
-            }
-        }
-        
-        if let id = disk_s.startupVolumeGroupID {
-            let startupIDs = [disk_s.startupDiskInfo?["DiskUUID"] as? String, disk_s.startupDiskInfo?["DeviceNode"] as? String].compactMap { $0 }
-            for i in bootableDisks.indices {
-                if let currentID = bootableDisks[i].id, startupIDs.contains(currentID) {
-                    bootableDisks[i].id = id
-                }
-            }
-        }
-        
-        return bootableDisks
+        let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeTotalCapacityKey, .volumeUUIDStringKey, .volumeTypeNameKey]
+        guard let values = try? URL(fileURLWithPath: "/").resourceValues(forKeys: keys) else { return nil }
+        var disk = disk_s()
+        disk.id = values.volumeUUIDString
+        disk.name = values.volumeName
+        disk.size = values.volumeTotalCapacity.map { Int64($0) }
+        disk.fileSystem = values.volumeTypeName
+        return [disk]
     }
     
+    // Unified memory: size from sysctl, type and maker from the device tree.
     public func getRamInfo() -> ram_s? {
-        guard let res = process(path: "/usr/sbin/system_profiler", arguments: ["SPMemoryDataType", "-json"]) else {
+        var size: UInt64 = 0
+        var length = MemoryLayout<UInt64>.size
+        guard sysctlbyname("hw.memsize", &size, &length, nil, 0) == 0, size > 0 else { return nil }
+        let chosen = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/chosen")
+        defer { if chosen != 0 { IOObjectRelease(chosen) } }
+        let type = chosen != 0 ? SystemKit.registryString(chosen, "dram-type") : nil
+        let vendor = chosen != 0 ? SystemKit.registryString(chosen, "dram-vendor") : nil
+        let dimm = dimm_s(
+            bank: nil,
+            channel: nil,
+            type: [type, vendor.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ").nilIfEmpty,
+            size: ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .memory),
+            speed: nil
+        )
+        return ram_s(dimms: [dimm])
+    }
+    
+    // MARK: - IORegistry
+    
+    static func firstService(_ className: String) -> io_service_t? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(className))
+        return service == 0 ? nil : service
+    }
+    
+    static func registryValue(_ entry: io_registry_entry_t, _ key: String) -> Any? {
+        IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+    }
+    
+    // A string property, also when stored as NUL-padded bytes (as in the device tree).
+    static func registryString(_ entry: io_registry_entry_t, _ key: String) -> String? {
+        switch SystemKit.registryValue(entry, key) {
+        case let value as String:
+            return value.nilIfEmpty
+        case let value as Data:
+            return String(decoding: value.prefix(while: { $0 != 0 }), as: UTF8.self).trimmingCharacters(in: .whitespaces).nilIfEmpty
+        default:
             return nil
         }
-        
-        do {
-            if let json = try JSONSerialization.jsonObject(with: Data(res.utf8), options: []) as? [String: Any] {
-                var ram: ram_s = ram_s()
-                
-                if let obj = json["SPMemoryDataType"] as? [[String: Any]], !obj.isEmpty {
-                    if let items = obj[0]["_items"] as? [[String: Any]] {
-                        for i in 0..<items.count {
-                            let item = items[i]
-                            
-                            if item["dimm_size"] as? String == "empty" {
-                                continue
-                            }
-                            
-                            var dimm: dimm_s = dimm_s()
-                            dimm.type = item["dimm_type"] as? String
-                            dimm.speed = item["dimm_speed"] as? String
-                            dimm.size = item["dimm_size"] as? String
-                            
-                            if let nameValue = item["_name"] as? String {
-                                let arr = nameValue.split(separator: "/")
-                                if arr.indices.contains(0) {
-                                    dimm.bank = Int(arr[0].filter("0123456789.".contains))
-                                }
-                                if arr.indices.contains(1) && arr[1].contains("Channel") {
-                                    dimm.channel = arr[1].split(separator: "-")[0].replacingOccurrences(of: "Channel", with: "")
-                                }
-                            }
-                            
-                            ram.dimms.append(dimm)
-                        }
-                    } else if let value = obj[0]["SPMemoryDataType"] as? String {
-                        ram.dimms.append(dimm_s(bank: nil, channel: nil, type: nil, size: value, speed: nil))
-                    }
-                }
-                
-                return ram
-            }
-        } catch let err as NSError {
-            error("error to parse system_profiler SPMemoryDataType: \(err.localizedDescription)")
-            return nil
-        }
-        
-        return nil
     }
     
     private func getIcon(type: deviceType, year: Int) -> NSImage {
@@ -772,38 +615,28 @@ public class SystemKit {
         }
     }
     
+    // Used when the model identifier isn't in the built-in list: the marketing name from the
+    // device tree, e.g. "MacBook Pro (16-inch, M5 Max)".
     private func getModel() -> model_s? {
-        guard let res = process(path: "/usr/sbin/system_profiler", arguments: ["SPHardwareDataType", "-json"]) else {
-            return nil
-        }
-        
-        do {
-            if let json = try JSONSerialization.jsonObject(with: Data(res.utf8), options: []) as? [String: Any],
-               let obj = json["SPHardwareDataType"] as? [[String: Any]], !obj.isEmpty, let val = obj.first,
-               let name = val["machine_name"] as? String, let model = val["machine_model"] as? String, let cpu = val["chip_type"] as? String {
-                let year = Calendar.current.component(.year, from: Date())
-                let type = deviceType.all.first{ $0.rawValue.lowercased() ==  name.lowercased().removingWhitespaces() } ?? .unknown
-                return model_s(
-                    id: model,
-                    name: "\(name) (\(cpu.removedRegexMatches(pattern: "Apple ", replaceWith: "")))",
-                    year: year,
-                    type: type,
-                    icon: self.getIcon(type: type, year: year)
-                )
-            }
-        } catch let err as NSError {
-            error("error to parse system_profiler SPHardwareDataType: \(err.localizedDescription)")
-            return nil
-        }
-        
-        return nil
+        let product = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product")
+        guard product != 0 else { return nil }
+        defer { IOObjectRelease(product) }
+        guard let name = SystemKit.registryString(product, "product-name") else { return nil }
+        let family = name.components(separatedBy: " (").first ?? name
+        let type = deviceType.all.first { $0.rawValue.lowercased() == family.lowercased().removingWhitespaces() } ?? .unknown
+        let year = Calendar.current.component(.year, from: Date())
+        return model_s(
+            id: self.getModelID() ?? "",
+            name: name,
+            year: year,
+            type: type,
+            icon: self.getIcon(type: type, year: year)
+        )
     }
     
     private func getPlatform(cpuName: String?) -> Platform? {
         if let name = cpuName?.lowercased() {
-            if name.contains("intel") {
-                return .intel
-            } else if name.contains("m1") {
+            if name.contains("m1") {
                 if name.contains("pro") {
                     return .m1Pro
                 } else if name.contains("max") {
@@ -866,7 +699,7 @@ public class SystemKit {
         return nil
     }
     
-    private func getDisplayInfo() -> [display_s]? {
+    @MainActor private func getDisplayInfo() -> [display_s]? {
         var displays: [display_s] = []
         
         for screen in NSScreen.screens {
@@ -922,7 +755,7 @@ public class SystemKit {
     }
 }
 
-let deviceDict: [String: model_s] = [
+nonisolated let deviceDict: [String: model_s] = [
     // Mac Mini
     "Macmini1,1": model_s(name: "Mac mini", year: 2006, type: .macMini),
     "Macmini2,1": model_s(name: "Mac mini", year: 2007, type: .macMini),
@@ -1107,7 +940,7 @@ let deviceDict: [String: model_s] = [
     "Mac18,1": model_s(name: "MacBook Pro 14\" (M6)", year: 2026, type: .macbookPro)
 ]
 
-let osDict: [String: String] = [
+nonisolated let osDict: [String: String] = [
     "10.13": "High Sierra",
     "10.14": "Mojave",
     "10.15": "Catalina",
@@ -1119,3 +952,7 @@ let osDict: [String: String] = [
     "26": "Tahoe",
     "27": "Golden Gate"
 ]
+
+nonisolated private extension String {
+    var nilIfEmpty: String? { self.isEmpty ? nil : self }
+}

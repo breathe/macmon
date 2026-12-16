@@ -1,0 +1,5 @@
+# What the app may cost with one detail view open, enforced by the provable check `view_cost`
+# (Kit/provable/view_cost.sh): `<view> <measure> <limit>`, the view as `views` names it
+# (popup_CPU, settings_Network, ...), the measure one of million_instructions_per_second,
+# cpu_percent, wakeups_per_second. Each limit is about 10% over the highest of at least 3 normal
+# readings (as Kit/provable/budget). A view with no line is measured and reported, not judged.

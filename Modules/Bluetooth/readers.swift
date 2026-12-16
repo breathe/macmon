@@ -1,30 +1,21 @@
-//
-//  readers.swift
-//  Bluetooth
-//
-//  Created by Serhiy Mytrovtsiy on 08/06/2021.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2021 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Foundation
 import AppKit
 import Kit
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import IOBluetooth
+import IOKit.ps
 
-internal struct bleDevice {
+// A device as one source reports it, before the sources are merged.
+nonisolated internal struct bleDevice: Sendable {
     var name: String?
     var address: String
     var uuid: UUID?
-    var batteryLevel: [KeyValue_t]
+    var batteryLevel: [BLEBattery]
     var vendorId: Int? = nil
     var productId: Int? = nil
 }
 
-private struct ioDevice {
+nonisolated private struct ioDevice: Sendable {
     var name: String
     var address: String
     var rssi: Int8
@@ -32,88 +23,97 @@ private struct ioDevice {
     var isPaired: Bool
 }
 
-internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBPeripheralDelegate {
+// Paired and connected Bluetooth devices with their battery levels, merged from:
+// - IOBluetooth: which devices are paired and connected, and their signal strength;
+// - the HID event services in the IORegistry: batteries of keyboards, mice and trackpads;
+// - the accessory power sources (what `pmset -g accps` prints): AirPods and similar, per part;
+// - the Bluetooth preferences cache: last known levels and CoreBluetooth identifiers;
+// - CoreBluetooth's standard battery service, for other BLE devices, scanned in short bursts.
+nonisolated internal final class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBPeripheralDelegate, @unchecked Sendable {
+    // @unchecked Sendable: all mutable state is confined to `queue`, where CoreBluetooth also calls
+    // back (the manager is created with it).
+    private let queue = DispatchQueue(label: "net.breatheoften.macstats.Bluetooth.DevicesReader")
+
     private var devices: [BLEDevice] = []
     private var devicesToRemove: [UUID] = []
     private var manager: CBCentralManager?
-    
-    private var characteristicsDict: [UUID: CBCharacteristic] = [:]
-    private var bleLevels: [UUID: KeyValue_t] = [:]
-    private let stateQueue = DispatchQueue(label: "eu.exelban.Stats.Bluetooth.DevicesReader")
-    
-    private var profilerCache: (ts: Date, value: ([bleDevice], [String]))? = nil
-    private var pmsetCache: (ts: Date, value: [bleDevice])? = nil
-    private let profilerTTL: TimeInterval = 30
-    private let pmsetTTL: TimeInterval = 10
-    
-    static let batteryServiceUUID = CBUUID(string: "0x180F")
-    static let batteryCharacteristicsUUID = CBUUID(string: "0x2A19")
-    
-    init(callback: @escaping (T?) -> Void = {_ in }) {
+    private var peripherals: [UUID: CBPeripheral] = [:]
+    private var initializedPeripherals: Set<UUID> = []
+    private var bleLevels: [UUID: BLEBattery] = [:]
+    private var accessoryCache: (ts: Date, value: [bleDevice])?
+
+    // BLE scans run in bursts rather than continuously, to keep the radio idle most of the time.
+    private static let scanDuration: TimeInterval = 15
+    private static let scanInterval: TimeInterval = 120
+    private var scanStartedAt: Date?
+    private var lastScanAt: Date = .distantPast
+
+    private static let accessoryTTL: TimeInterval = 10
+    private static var batteryServiceUUID: CBUUID { CBUUID(string: "0x180F") }
+    private static var batteryCharacteristicsUUID: CBUUID { CBUUID(string: "0x2A19") }
+
+    init(callback: @escaping @MainActor @Sendable ([BLEDevice]?) -> Void = { _ in }) {
         super.init(.bluetooth, callback: callback)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(self.willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(self.didWake), name: NSWorkspace.didWakeNotification, object: nil)
     }
-    
+
     deinit {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
-    
+
     public override func start() {
         super.start()
-        self.stateQueue.sync {
-            if self.manager == nil {
-                self.manager = CBCentralManager(delegate: self, queue: nil)
+        self.queue.async {
+            // Creating the manager asks for the Bluetooth permission if it hasn't been decided yet.
+            if self.manager == nil, CBManager.authorization != .denied, CBManager.authorization != .restricted {
+                self.manager = CBCentralManager(delegate: self, queue: self.queue)
             }
         }
     }
-    
+
     public override func stop() {
         super.stop()
         self.releaseManager()
     }
-    
+
     public override func terminate() {
         self.releaseManager()
     }
-    
+
     private func releaseManager() {
-        self.stateQueue.sync {
+        self.queue.async {
             guard let manager = self.manager else { return }
             if manager.isScanning {
                 manager.stopScan()
             }
             manager.delegate = nil
             self.manager = nil
-            self.characteristicsDict = [:]
-            for i in self.devices.indices {
-                self.devices[i].peripheral = nil
-                self.devices[i].isPeripheralInitialized = false
-            }
+            self.peripherals = [:]
+            self.initializedPeripherals = []
         }
     }
-    
-    private func startScan(_ central: CBCentralManager) {
-        guard self.active, central.state == .poweredOn, !central.isScanning else { return }
-        central.scanForPeripherals(withServices: [DevicesReader.batteryServiceUUID], options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
-    }
-    
+
     @objc private func willSleep() {
-        guard let manager = self.manager, manager.isScanning else { return }
-        manager.stopScan()
+        self.queue.async {
+            guard let manager = self.manager, manager.isScanning else { return }
+            manager.stopScan()
+            self.scanStartedAt = nil
+        }
     }
-    
+
     @objc private func didWake() {
-        guard let manager = self.manager else { return }
-        self.startScan(manager)
+        self.queue.async {
+            guard let manager = self.manager else { return }
+            self.startScan(manager)
+        }
     }
-    
+
     public override func read() {
         let hid = self.HIDDevices()
-        let SPB = self.profilerDevices()
         var list = self.cacheDevices()
-        let pmsetLevels = self.pmsetAccessoryLevels()
-        
+        let accessories = self.accessoryLevels()
+
         hid.forEach { v in
             if let idx = list.firstIndex(where: { $0.address == v.address }) {
                 list[idx].batteryLevel = v.batteryLevel
@@ -123,179 +123,203 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
                 list.append(v)
             }
         }
-        SPB.0.forEach { v in
-            if !list.contains(where: {$0.address == v.address}) {
-                list.append(v)
-            }
-        }
-        
-        let pairedDevices: [ioDevice] = IOBluetoothDevice.pairedDevices()?.compactMap({
-            if let device = $0 as? IOBluetoothDevice, device.isPaired() || device.isConnected() {
-                return ioDevice(
-                    name: device.nameOrAddress,
-                    address: device.addressString,
-                    rssi: device.rssi(),
-                    isConnected: device.isConnected(),
-                    isPaired: device.isPaired()
-                )
-            }
-            return nil
-        }) ?? []
-        
-        let snapshot: [BLEDevice] = self.stateQueue.sync {
-            self.devices = self.devices.filter { (d: BLEDevice) in
-                pairedDevices.contains(where: { $0.address == d.address })
-            }
-            
-            pairedDevices.forEach { (device: ioDevice) in
-                guard let data = list.first(where: { $0.address == device.address }) else {
-                    return
-                }
-                
-                let hasHID = hid.contains(where: { $0.address == device.address })
-                let rssi = device.rssi == 127 ? (hasHID ? 100 : nil) : Int(device.rssi)
-                if let idx = self.devices.firstIndex(where: { $0.address == data.address }) {
-                    self.devices[idx].RSSI = rssi
-                    self.devices[idx].batteryLevel = data.batteryLevel
-                    self.devices[idx].isPaired = device.isPaired
-                    self.devices[idx].isConnected = device.isConnected || hasHID
-                    if self.devices[idx].vendorId == nil { self.devices[idx].vendorId = data.vendorId }
-                    if self.devices[idx].productId == nil { self.devices[idx].productId = data.productId }
-                    
-                    return
-                }
-                
-                self.devices.append(BLEDevice(
-                    address: data.address,
-                    name: data.name ?? device.name,
-                    uuid: data.uuid,
-                    RSSI: rssi,
-                    batteryLevel: data.batteryLevel,
-                    isConnected: device.isConnected || hasHID,
-                    isPaired: device.isPaired,
-                    vendorId: data.vendorId,
-                    productId: data.productId
-                ))
-            }
-            
-            let peripherals = self.manager?.retrievePeripherals(withIdentifiers: self.devices.compactMap({ $0.uuid })) ?? []
-            peripherals.forEach { (p: CBPeripheral) in
-                guard let idx = self.devices.firstIndex(where: { $0.uuid == p.identifier }) else {
-                    return
-                }
-                
-                if self.devices[idx].peripheral == nil {
-                    self.devices[idx].peripheral = p
-                }
-                
-                if p.state == .disconnected {
-                    if let manager = self.manager, manager.state == .poweredOn {
-                        manager.connect(p, options: nil)
-                    }
-                } else if p.state == .disconnecting {
-                    self.devicesToRemove.append(p.identifier)
-                } else if p.state == .connected && !self.devices[idx].isPeripheralInitialized {
-                    p.delegate = self
-                    p.discoverServices([DevicesReader.batteryServiceUUID])
-                    self.devices[idx].isPeripheralInitialized = true
-                }
-            }
-            
-            for (i, d) in self.devices.enumerated() {
-                if let uuid = d.uuid, let val = self.bleLevels[uuid] {
-                    self.devices[i].batteryLevel = [val]
-                }
-            }
-            
-            if !self.devicesToRemove.isEmpty {
-                self.devices = self.devices.filter { (d: BLEDevice) -> Bool in
-                    if let uuid = d.uuid, self.devicesToRemove.contains(uuid) {
-                        return false
-                    }
-                    return true
-                }
-                self.devicesToRemove = []
-            }
-            if !SPB.1.isEmpty {
-                self.devices = self.devices.filter { (d: BLEDevice) in
-                    !SPB.1.contains(d.address) || d.isConnected
-                }
-            }
-            
-            var matchedDevices: Set<String> = []
-            pmsetLevels.forEach { p in
-                if let idx = DevicesReader.accessoryDeviceIndex(p, devices: self.devices, hidDevices: hid, excluding: matchedDevices) {
-                    if !p.batteryLevel.isEmpty {
-                        self.devices[idx].batteryLevel = p.batteryLevel
-                    }
-                    self.devices[idx].isConnected = true
-                    if self.devices[idx].RSSI == nil { self.devices[idx].RSSI = 100 }
-                    matchedDevices.insert(self.devices[idx].address)
-                    return
-                }
-                
-                self.devices.append(BLEDevice(
-                    address: p.address,
-                    name: p.name ?? "",
-                    uuid: p.uuid,
-                    RSSI: 100,
-                    batteryLevel: p.batteryLevel,
-                    isConnected: true,
-                    isPaired: false,
-                    vendorId: p.vendorId,
-                    productId: p.productId
-                ))
-                matchedDevices.insert(p.address)
-            }
-            
+
+        let pairedDevices = DevicesReader.pairedDevices()
+
+        let snapshot: [BLEDevice] = self.queue.sync {
+            self.updateScanning()
+            self.merge(paired: pairedDevices, known: list, hid: hid)
+            self.updatePeripherals()
+            self.applyAccessories(accessories, hid: hid)
             return self.devices.filter({ $0.RSSI != nil })
         }
         self.callback(snapshot)
     }
+
+    // IOBluetooth and CoreBluetooth wait on the Bluetooth privacy permission: without it,
+    // IOBluetoothDevice.pairedDevices() blocks indefinitely. Both are used only once access is
+    // granted, and only on the reader's queue, never the main thread. HID and accessory batteries
+    // need no permission.
+    private static var bluetoothAllowed: Bool {
+        CBManager.authorization == .allowedAlways
+    }
     
+    private static func pairedDevices() -> [ioDevice] {
+        guard DevicesReader.bluetoothAllowed else { return [] }
+        return IOBluetoothDevice.pairedDevices()?.compactMap({ item -> ioDevice? in
+            guard let device = item as? IOBluetoothDevice, device.isPaired() || device.isConnected() else { return nil }
+            return ioDevice(
+                name: device.nameOrAddress,
+                address: device.addressString,
+                rssi: device.rssi(),
+                isConnected: device.isConnected(),
+                isPaired: device.isPaired()
+            )
+        }) ?? []
+    }
+    
+    // MARK: - Merging (on `queue`)
+
+    private func merge(paired: [ioDevice], known list: [bleDevice], hid: [bleDevice]) {
+        self.devices = self.devices.filter { d in paired.contains(where: { $0.address == d.address }) }
+
+        for device in paired {
+            guard let data = list.first(where: { $0.address == device.address }) else { continue }
+
+            let hasHID = hid.contains(where: { $0.address == device.address })
+            let rssi = device.rssi == 127 ? (hasHID ? 100 : nil) : Int(device.rssi)
+            if let idx = self.devices.firstIndex(where: { $0.address == data.address }) {
+                self.devices[idx].RSSI = rssi
+                self.devices[idx].batteryLevel = data.batteryLevel
+                self.devices[idx].isPaired = device.isPaired
+                self.devices[idx].isConnected = device.isConnected || hasHID
+                if self.devices[idx].vendorId == nil { self.devices[idx].vendorId = data.vendorId }
+                if self.devices[idx].productId == nil { self.devices[idx].productId = data.productId }
+                continue
+            }
+
+            self.devices.append(BLEDevice(
+                address: data.address,
+                name: data.name ?? device.name,
+                uuid: data.uuid,
+                RSSI: rssi,
+                batteryLevel: data.batteryLevel,
+                isConnected: device.isConnected || hasHID,
+                isPaired: device.isPaired,
+                vendorId: data.vendorId,
+                productId: data.productId
+            ))
+        }
+    }
+
+    // Connects to known BLE devices and reads their battery service; applies levels already read.
+    private func updatePeripherals() {
+        let found = self.manager?.retrievePeripherals(withIdentifiers: self.devices.compactMap({ $0.uuid })) ?? []
+        for peripheral in found {
+            let id = peripheral.identifier
+            self.peripherals[id] = self.peripherals[id] ?? peripheral
+
+            switch peripheral.state {
+            case .disconnected:
+                if let manager = self.manager, manager.state == .poweredOn {
+                    manager.connect(peripheral, options: nil)
+                }
+            case .disconnecting:
+                self.devicesToRemove.append(id)
+            case .connected where !self.initializedPeripherals.contains(id):
+                peripheral.delegate = self
+                peripheral.discoverServices([DevicesReader.batteryServiceUUID])
+                self.initializedPeripherals.insert(id)
+            default:
+                break
+            }
+        }
+
+        for (i, d) in self.devices.enumerated() {
+            if let uuid = d.uuid, let level = self.bleLevels[uuid] {
+                self.devices[i].batteryLevel = [level]
+            }
+        }
+
+        if !self.devicesToRemove.isEmpty {
+            self.devices = self.devices.filter { d in
+                guard let uuid = d.uuid else { return true }
+                return !self.devicesToRemove.contains(uuid)
+            }
+            self.devicesToRemove = []
+        }
+    }
+
+    private func applyAccessories(_ accessories: [bleDevice], hid: [bleDevice]) {
+        var matched: Set<String> = []
+        for accessory in accessories {
+            if let idx = DevicesReader.accessoryDeviceIndex(accessory, devices: self.devices, hidDevices: hid, excluding: matched) {
+                if !accessory.batteryLevel.isEmpty {
+                    self.devices[idx].batteryLevel = accessory.batteryLevel
+                }
+                self.devices[idx].isConnected = true
+                if self.devices[idx].RSSI == nil { self.devices[idx].RSSI = 100 }
+                matched.insert(self.devices[idx].address)
+                continue
+            }
+
+            self.devices.append(BLEDevice(
+                address: accessory.address,
+                name: accessory.name ?? "",
+                uuid: accessory.uuid,
+                RSSI: 100,
+                batteryLevel: accessory.batteryLevel,
+                isConnected: true,
+                isPaired: false,
+                vendorId: accessory.vendorId,
+                productId: accessory.productId
+            ))
+            matched.insert(accessory.address)
+        }
+    }
+
     internal static func accessoryDeviceIndex(_ accessory: bleDevice, devices: [BLEDevice], hidDevices: [bleDevice], excluding: Set<String> = []) -> Int? {
         func normalized(_ value: String) -> String {
             value.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ":", with: "-").lowercased()
         }
-        
+
         let candidates = devices.indices.filter({ !excluding.contains(devices[$0].address) })
         let address = normalized(accessory.address)
         if !address.isEmpty, let idx = candidates.first(where: { normalized(devices[$0].address) == address }) {
             return idx
         }
-        
+
         let name = normalized(accessory.name ?? "")
         if !name.isEmpty {
             let hidAddresses = Set(hidDevices.filter({ normalized($0.name ?? "") == name }).map({ normalized($0.address) }))
             if hidAddresses.count > 1 { return nil }
             let hidMatches = candidates.filter({ hidAddresses.contains(normalized(devices[$0].address)) })
             if hidMatches.count == 1 { return hidMatches[0] }
-            
+
             let nameMatches = candidates.filter({ normalized(devices[$0].name) == name })
             if nameMatches.count == 1 { return nameMatches[0] }
         }
-        
+
         if let vendorId = accessory.vendorId, let productId = accessory.productId {
             let matches = candidates.filter({ devices[$0].vendorId == vendorId && devices[$0].productId == productId })
             if matches.count == 1 { return matches[0] }
         }
-        
+
         return nil
     }
-    
-    // MARK: - HIDDevices (connected ble peripherals to the mac: keyboard, mouse etc...)
-    
+
+    // MARK: - Scanning (on `queue`)
+
+    private func startScan(_ central: CBCentralManager) {
+        guard self.active, central.state == .poweredOn, !central.isScanning else { return }
+        central.scanForPeripherals(withServices: [DevicesReader.batteryServiceUUID], options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        self.scanStartedAt = Date()
+        self.lastScanAt = Date()
+    }
+
+    private func updateScanning() {
+        guard let manager = self.manager, manager.state == .poweredOn else { return }
+        if manager.isScanning, let started = self.scanStartedAt, Date().timeIntervalSince(started) > DevicesReader.scanDuration {
+            manager.stopScan()
+            self.scanStartedAt = nil
+        } else if !manager.isScanning, Date().timeIntervalSince(self.lastScanAt) > DevicesReader.scanInterval {
+            self.startScan(manager)
+        }
+    }
+
+    // MARK: - HID devices (keyboards, mice, trackpads)
+
     private func HIDDevices() -> [bleDevice] {
         guard let ioDevices = fetchIOService("AppleDeviceManagementHIDEventService") else {
             return []
         }
-        
+
         var list: [bleDevice] = []
         ioDevices.filter{ $0.object(forKey: "BluetoothDevice") as? Bool == true }.forEach { (d: NSDictionary) in
             guard let name = d.object(forKey: "Product") as? String, let batteryPercent = d.object(forKey: "BatteryPercent") as? Int else {
                 return
             }
-            
+
             var address: String = ""
             if let addr = d.object(forKey: "DeviceAddress") as? String, !addr.isEmpty {
                 address = addr
@@ -304,18 +328,18 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
             } else if let bleAddr = d.object(forKey: "BD_ADDR") as? Data, let addr = String(data: bleAddr, encoding: .utf8), !addr.isEmpty {
                 address = addr
             }
-            
+
             let vendorId = d.object(forKey: "VendorID") as? Int
             let productId = d.object(forKey: "ProductID") as? Int
             address = address.replacingOccurrences(of: ":", with: "-").lowercased()
-            list.append(bleDevice(name: name, address: address, uuid: nil, batteryLevel: [KeyValue_t(key: "battery", value: "\(batteryPercent)")], vendorId: vendorId, productId: productId))
+            list.append(bleDevice(name: name, address: address, uuid: nil, batteryLevel: [BLEBattery(key: "battery", value: "\(batteryPercent)")], vendorId: vendorId, productId: productId))
         }
-        
+
         return list
     }
-    
-    // MARK: - Cache
-    
+
+    // MARK: - Bluetooth preferences cache
+
     private func cacheDevices() -> [bleDevice] {
         guard let cache = UserDefaults(suiteName: "/Library/Preferences/com.apple.Bluetooth"),
               let deviceCache = cache.object(forKey: "DeviceCache") as? [String: [String: Any]],
@@ -323,13 +347,13 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
               let coreCache = cache.object(forKey: "CoreBluetoothCache") as? [String: [String: Any]] else {
             return []
         }
-        
+
         var list: [bleDevice] = []
         deviceCache.filter({ pairedDevices.contains($0.key) }).forEach { (address: String, dict: [String: Any]) in
             let name = dict.first{ $0.key == "Name" }?.value as? String
             var uuid: UUID? = nil
-            var batteryLevel: [KeyValue_t] = []
-            
+            var batteryLevel: [BLEBattery] = []
+
             for key in ["BatteryPercent", "BatteryPercentCase", "BatteryPercentLeft", "BatteryPercentRight"] {
                 if let pair = dict.first(where: { $0.key == key }) {
                     var percentage: Int = 0
@@ -343,97 +367,28 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
                         percentage = Int(value*100)
                     default: continue
                     }
-                    
-                    batteryLevel.append(KeyValue_t(key: key, value: "\(percentage)"))
+
+                    batteryLevel.append(BLEBattery(key: key, value: "\(percentage)"))
                 }
             }
-            
+
             coreCache.forEach { (key: String, dict: [String: Any]) in
                 guard let field = dict.first(where: { $0.key == "DeviceAddress" }),
-                        let value = field.value as? String,
-                        value == address else {
+                      let value = field.value as? String,
+                      value == address else {
                     return
                 }
                 uuid = UUID(uuidString: key)
             }
-            
+
             list.append(bleDevice(name: name, address: address, uuid: uuid, batteryLevel: batteryLevel))
         }
-        
+
         return list
     }
-    
-    // MARK: - system_profiler
-    
-    private func profilerDevices() -> ([bleDevice], [String]) {
-        if let cache = self.stateQueue.sync(execute: { self.profilerCache }), Date().timeIntervalSince(cache.ts) < self.profilerTTL {
-            return cache.value
-        }
-        let value = self.fetchProfilerDevices()
-        self.stateQueue.sync { self.profilerCache = (Date(), value) }
-        return value
-    }
-    
-    private func pmsetAccessoryLevels() -> [bleDevice] {
-        if let cache = self.stateQueue.sync(execute: { self.pmsetCache }), Date().timeIntervalSince(cache.ts) < self.pmsetTTL {
-            return cache.value
-        }
-        let value = self.fetchPmsetAccessoryLevels()
-        self.stateQueue.sync { self.pmsetCache = (Date(), value) }
-        return value
-    }
-    
-    private func fetchProfilerDevices() -> ([bleDevice], [String]) {
-        guard let res = process(path: "/usr/sbin/system_profiler", arguments: ["SPBluetoothDataType", "-json"], timeout: 10) else {
-            return ([], [])
-        }
-        
-        var list: [bleDevice] = []
-        var notConnected: [String] = []
-        do {
-            if let json = try JSONSerialization.jsonObject(with: Data(res.utf8), options: []) as? [String: Any] {
-                guard let arr = json["SPBluetoothDataType"] as? [[String: Any]], let data = arr.first else {
-                    return (list, notConnected)
-                }
-                
-                if let rawList = data["device_connected"] as? [[String: [String: Any]]], let devices = rawList.first {
-                    for obj in devices {
-                        var batteryLevel: [KeyValue_t] = []
-                        
-                        for key in ["device_batteryLevelCase", "device_batteryLevelLeft", "device_batteryLevelRight", "Left Battery Level", "Right Battery Level", "device_batteryLevelMain"] {
-                            if let pair = obj.value.first(where: { $0.key == key }) {
-                                batteryLevel.append(KeyValue_t(key: key, value: (pair.value as? String)?.replacingOccurrences(of: "%", with: "") ?? "-1"))
-                            }
-                        }
-                        
-                        let address = obj.value["device_address"] as? String ?? ""
-                        list.append(bleDevice(
-                            name: obj.key,
-                            address: address.replacingOccurrences(of: ":", with: "-").lowercased(),
-                            batteryLevel: batteryLevel
-                        ))
-                    }
-                }
-                if let rawList = data["device_not_connected"] as? [[String: [String: String]]] {
-                    for device in rawList {
-                        for d in device.values {
-                            if let addr = d["device_address"] {
-                                notConnected.append(addr.replacingOccurrences(of: ":", with: "-").lowercased())
-                            }
-                        }
-                    }
-                }
-            }
-        } catch let err as NSError {
-            error("error to parse system_profiler SPBluetoothDataType: \(err.localizedDescription)")
-            return (list, notConnected)
-        }
-        
-        return (list, notConnected)
-    }
-    
-    // MARK: - CBCentralManager
-    
+
+    // MARK: - CBCentralManager (on `queue`)
+
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn && self.active {
             self.startScan(central)
@@ -441,77 +396,74 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
             central.stopScan()
         }
     }
-    
+
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        self.stateQueue.sync {
-            self.devicesToRemove.append(peripheral.identifier)
-        }
+        self.devicesToRemove.append(peripheral.identifier)
+        self.initializedPeripherals.remove(peripheral.identifier)
     }
-    
-    // MARK: - CBPeripheral
-    
+
+    // MARK: - CBPeripheral (on `queue`)
+
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil else {
-            error_msg("didDiscoverServices: \(error!)")
+        if let error {
+            error_msg("didDiscoverServices: \(error)")
             return
         }
-        
         guard let service = peripheral.services?.first(where: { $0.uuid == DevicesReader.batteryServiceUUID }) else {
             error_msg("battery service not found, skipping")
             return
         }
-        
         peripheral.discoverCharacteristics([DevicesReader.batteryCharacteristicsUUID], for: service)
     }
-    
+
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {}
-    
+
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil else {
-            error_msg("didDiscoverCharacteristicsFor: \(error!)")
+        if let error {
+            error_msg("didDiscoverCharacteristicsFor: \(error)")
             return
         }
-        
-        guard let batteryCharacteristics = service.characteristics?.first(where: { $0.uuid == DevicesReader.batteryCharacteristicsUUID }) else {
+        guard let characteristic = service.characteristics?.first(where: { $0.uuid == DevicesReader.batteryCharacteristicsUUID }) else {
             error_msg("characteristics not found")
             return
         }
-        
-        self.stateQueue.sync {
-            self.characteristicsDict[peripheral.identifier] = batteryCharacteristics
-        }
-        peripheral.readValue(for: batteryCharacteristics)
+        peripheral.readValue(for: characteristic)
     }
-    
+
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil else {
-            error_msg("didUpdateValueFor: \(error!)")
+        if let error {
+            error_msg("didUpdateValueFor: \(error)")
             return
         }
-        
         if let batteryLevel = characteristic.value?.first {
-            self.stateQueue.sync {
-                self.bleLevels[peripheral.identifier] = KeyValue_t(key: "battery", value: "\(batteryLevel)")
-            }
+            self.bleLevels[peripheral.identifier] = BLEBattery(key: "battery", value: "\(batteryLevel)")
         }
     }
-    
-    // MARK: - PMSET data
-    private func fetchPmsetAccessoryLevels() -> [bleDevice] {
-        guard let res = process(path: "/usr/bin/pmset", arguments: ["-g", "accps", "-xml"], timeout: 10) else { return [] }
-        
-        let plists = res.components(separatedBy: "<?xml")
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .compactMap { chunk -> [String: Any]? in
-                let xml = "<?xml" + chunk
-                guard let data = xml.data(using: .utf8),
-                      let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-                    return nil
-                }
-                return plist
-            }
-            
-        struct PmsetEntry {
+
+    // MARK: - Accessory power sources
+
+    private func accessoryLevels() -> [bleDevice] {
+        if let cache = self.queue.sync(execute: { self.accessoryCache }), Date().timeIntervalSince(cache.ts) < DevicesReader.accessoryTTL {
+            return cache.value
+        }
+        let value = DevicesReader.fetchAccessoryLevels()
+        self.queue.sync { self.accessoryCache = (Date(), value) }
+        return value
+    }
+
+    // IOPSCopyPowerSourcesByType(kIOPSSourceForAccessories = 4) is exported by IOKit but not in the
+    // public headers; looked up at runtime.
+    private static func accessoryPowerSources() -> [[String: Any]] {
+        typealias ByType = @convention(c) (Int32) -> Unmanaged<CFTypeRef>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "IOPSCopyPowerSourcesByType"),
+              let blob = unsafeBitCast(symbol, to: ByType.self)(4)?.takeRetainedValue() else { return [] }
+        let sources = IOPSCopyPowerSourcesList(blob).takeRetainedValue() as [CFTypeRef]
+        return sources.compactMap { IOPSGetPowerSourceDescription(blob, $0)?.takeUnretainedValue() as? [String: Any] }
+    }
+
+    // One device per accessory; multi-part accessories (AirPods: left, right, case) are grouped.
+    static func fetchAccessoryLevels() -> [bleDevice] {
+        struct Entry {
             let name: String
             let capacity: Int
             let accessoryIdentifier: String
@@ -523,13 +475,13 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
             let productId: Int?
             let combinedParts: [[String: Any]]?
         }
-        
-        var entries: [PmsetEntry] = []
-        for dict in plists {
+
+        var entries: [Entry] = []
+        for dict in DevicesReader.accessoryPowerSources() {
             guard let name = dict["Name"] as? String,
                   let capacity = dict["Current Capacity"] as? Int,
                   let accessoryId = dict["Accessory Identifier"] as? String else { continue }
-            
+
             let isCharging: Bool
             if let charging = dict["Is Charging"] as? Bool {
                 isCharging = charging
@@ -538,8 +490,8 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
             } else {
                 isCharging = false
             }
-            
-            entries.append(PmsetEntry(
+
+            entries.append(Entry(
                 name: name,
                 capacity: capacity,
                 accessoryIdentifier: accessoryId,
@@ -552,9 +504,9 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
                 combinedParts: dict["Combined Parts"] as? [[String: Any]]
             ))
         }
-        
-        var grouped: [String: [PmsetEntry]] = [:]
-        var standalone: [PmsetEntry] = []
+
+        var grouped: [String: [Entry]] = [:]
+        var standalone: [Entry] = []
         for entry in entries {
             if let groupId = entry.groupIdentifier {
                 grouped[groupId, default: []].append(entry)
@@ -562,61 +514,50 @@ internal class DevicesReader: Reader<[BLEDevice]>, CBCentralManagerDelegate, CBP
                 standalone.append(entry)
             }
         }
-        
+
         var out: [bleDevice] = []
-        
         for entry in standalone {
-            let state = entry.isCharging ? "charging" : "discharging"
             out.append(bleDevice(
                 name: entry.name,
                 address: entry.accessoryIdentifier,
                 uuid: nil,
-                batteryLevel: [KeyValue_t(key: "battery", value: "\(entry.capacity)", additional: state)],
+                batteryLevel: [BLEBattery(key: "battery", value: "\(entry.capacity)", charging: entry.isCharging)],
                 vendorId: entry.vendorId,
                 productId: entry.productId
             ))
         }
-        
+
         for (_, group) in grouped {
-            let combinedEntry = group.first(where: { $0.partIdentifier == "Combined" })
+            let combined = group.first(where: { $0.partIdentifier == "Combined" })
             let caseEntry = group.first(where: { $0.partIdentifier == "Case" || $0.category == "Audio Battery Case" })
-            let displayName = combinedEntry?.name ?? group.first(where: { !($0.category ?? "").contains("Case") })?.name ?? group.first?.name ?? ""
-            let accessoryId = combinedEntry?.accessoryIdentifier ?? group.first?.accessoryIdentifier ?? ""
-            
-            var kv: [KeyValue_t] = []
-            
+            let displayName = combined?.name ?? group.first(where: { !($0.category ?? "").contains("Case") })?.name ?? group.first?.name ?? ""
+            let accessoryId = combined?.accessoryIdentifier ?? group.first?.accessoryIdentifier ?? ""
+
+            var levels: [BLEBattery] = []
             if let c = caseEntry {
-                let state = c.isCharging ? "charging" : "discharging"
-                kv.append(KeyValue_t(key: "case", value: "\(c.capacity)", additional: state))
+                levels.append(BLEBattery(key: "case", value: "\(c.capacity)", charging: c.isCharging))
             }
-            
-            if let parts = combinedEntry?.combinedParts {
+            if let parts = combined?.combinedParts {
                 for part in parts {
                     guard let partId = part["Part Identifier"] as? String,
-                          let cap = part["Current Capacity"] as? Int else { continue }
-                    let charging = (part["Is Charging"] as? Bool) ?? false
-                    let state = charging ? "charging" : "discharging"
-                    kv.append(KeyValue_t(key: partId.lowercased(), value: "\(cap)", additional: state))
+                          let capacity = part["Current Capacity"] as? Int else { continue }
+                    levels.append(BLEBattery(key: partId.lowercased(), value: "\(capacity)", charging: (part["Is Charging"] as? Bool) ?? false))
                 }
             }
-            
-            if kv.isEmpty, let e = combinedEntry ?? group.first {
-                let state = e.isCharging ? "charging" : "discharging"
-                kv.append(KeyValue_t(key: "battery", value: "\(e.capacity)", additional: state))
+            if levels.isEmpty, let e = combined ?? group.first {
+                levels.append(BLEBattery(key: "battery", value: "\(e.capacity)", charging: e.isCharging))
             }
-            
-            let vendorId = combinedEntry?.vendorId ?? group.first?.vendorId
-            let productId = combinedEntry?.productId ?? group.first?.productId
+
             out.append(bleDevice(
                 name: displayName,
                 address: accessoryId,
                 uuid: nil,
-                batteryLevel: kv,
-                vendorId: vendorId,
-                productId: productId
+                batteryLevel: levels,
+                vendorId: combined?.vendorId ?? group.first?.vendorId,
+                productId: combined?.productId ?? group.first?.productId
             ))
         }
-        
+
         return out
     }
 }

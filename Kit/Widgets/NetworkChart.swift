@@ -1,15 +1,5 @@
-//
-//  NetworkChart.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 19/01/2021.
-//  Using Swift 5.0.
-//  Running on macOS 11.1.
-//
-//  Copyright © 2021 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class NetworkChart: WidgetWrapper {
     private var boxState: Bool = false
@@ -49,8 +39,6 @@ public class NetworkChart: WidgetWrapper {
     ]
     private var colors: [SColor] = SColor.allCases
     
-    private var boxSettingsView: NSSwitch? = nil
-    private var frameSettingsView: NSSwitch? = nil
     
     public var NSLabelCharts: [NSAttributedString] = []
     
@@ -293,163 +281,71 @@ public class NetworkChart: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        let box = self.switchView(
-            action: #selector(self.toggleBox),
-            state: self.boxState
-        )
-        self.boxSettingsView = box
-        let frame = self.switchView(
-            action: #selector(self.toggleFrame),
-            state: self.frameState
-        )
-        self.frameSettingsView = frame
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Label"), component: self.switchView(
-                action: #selector(self.toggleLabel),
-                state: self.labelState
-            )),
-            PreferencesRow(localizedString("Box"), component: box),
-            PreferencesRow(localizedString("Frame"), component: frame),
-            PreferencesRow(localizedString("Reverse order"), component: self.switchView(
-                action: #selector(self.toggleReverseOrder),
-                state: self.reverseOrderState
-            )),
-            PreferencesRow(localizedString("Color of download"), component: self.colorSelectView(
-                action: #selector(self.toggleDownloadColor),
-                items: self.colors,
-                selected: self.downloadColor.key
-            )),
-            PreferencesRow(localizedString("Color of upload"), component: self.colorSelectView(
-                action: #selector(self.toggleUploadColor),
-                items: self.colors,
-                selected: self.uploadColor.key
-            )),
-            PreferencesRow(localizedString("Gradient fill"), component: self.switchView(
-                action: #selector(self.toggleGradientFill),
-                state: self.gradientFillState
-            )),
-            PreferencesRow(localizedString("Number of reads in the chart"), component: self.selectView(
-                action: #selector(self.toggleHistoryCount),
-                items: self.historyNumbers,
-                selected: "\(self.historyCount)"
-            )),
-            PreferencesRow(localizedString("Scaling"), component: self.selectView(
-                action: #selector(self.toggleScale),
-                items: Scale.allCases.filter({ $0 != .fixed }),
-                selected: self.scaleState.key
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleLabel(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.labelState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_label", value: self.labelState)
-        self.display()
-    }
-    
-    @objc private func toggleBox(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.boxState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_box", value: self.boxState)
-        
-        if self.frameState {
-            self.frameSettingsView?.state = .off
-            self.queue.sync {
-                self.frameState = false
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsToggle("Label", key: "\(key)_label", defaultValue: self.labelState) { [weak self] in
+                    guard let self else { return }
+                    let state = Store.shared.bool(key: "\(key)_label", defaultValue: self.labelState)
+                    self.queue.sync { self.labelState = state }
+                    self.display()
+                }
+                SettingsExclusiveToggles("Box", firstKey: "\(key)_box", firstDefault: self.boxState,
+                                         "Frame", secondKey: "\(key)_frame", secondDefault: self.frameState) { [weak self] in
+                    guard let self else { return }
+                    let box = Store.shared.bool(key: "\(key)_box", defaultValue: self.boxState)
+                    let frame = Store.shared.bool(key: "\(key)_frame", defaultValue: self.frameState)
+                    self.queue.sync {
+                        self.boxState = box
+                        self.frameState = frame
+                    }
+                    self.display()
+                }
+                SettingsToggle("Reverse order", key: "\(key)_reverseOrder", defaultValue: self.reverseOrderState) { [weak self] in
+                    guard let self else { return }
+                    let state = Store.shared.bool(key: "\(key)_reverseOrder", defaultValue: self.reverseOrderState)
+                    self.queue.sync { self.reverseOrderState = state }
+                    self.display()
+                }
+                SettingsColorPicker("Color of download", key: "\(key)_downloadColor", defaultValue: self.downloadColor, options: self.colors) { [weak self] in
+                    guard let self else { return }
+                    let color = SColor.fromString(Store.shared.string(key: "\(key)_downloadColor", defaultValue: self.downloadColor.key), defaultValue: self.downloadColor)
+                    self.queue.sync { self.downloadColor = color }
+                    self.display()
+                }
+                SettingsColorPicker("Color of upload", key: "\(key)_uploadColor", defaultValue: self.uploadColor, options: self.colors) { [weak self] in
+                    guard let self else { return }
+                    let color = SColor.fromString(Store.shared.string(key: "\(key)_uploadColor", defaultValue: self.uploadColor.key), defaultValue: self.uploadColor)
+                    self.queue.sync { self.uploadColor = color }
+                    self.display()
+                }
+                SettingsToggle("Gradient fill", key: "\(key)_gradientFill", defaultValue: self.gradientFillState) { [weak self] in
+                    guard let self else { return }
+                    let state = Store.shared.bool(key: "\(key)_gradientFill", defaultValue: self.gradientFillState)
+                    self.queue.sync { self.gradientFillState = state }
+                    self.display()
+                }
+                SettingsIntPicker("Number of reads in the chart", key: "\(key)_historyCount", defaultValue: self.historyCount,
+                                  options: .list(self.historyNumbers)) { [weak self] num in
+                    guard let self else { return }
+                    self.queue.sync {
+                        self.historyCount = num
+                        if num < self.points.count {
+                            self.points = Array(self.points.suffix(num))
+                        } else if num > self.points.count {
+                            self.points = Array(repeating: (0, 0), count: num - self.points.count) + self.points
+                        }
+                    }
+                    self.display()
+                }
+                SettingsPicker("Scaling", key: "\(key)_scale", defaultValue: self.scaleState.key,
+                               options: .list(Scale.allCases.filter { $0 != .fixed })) { [weak self] in
+                    guard let self else { return }
+                    let value = Scale.fromString(Store.shared.string(key: "\(key)_scale", defaultValue: self.scaleState.key))
+                    self.queue.sync { self.scaleState = value }
+                    self.display()
+                }
             }
-            Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_frame", value: self.frameState)
-        }
-        
-        self.display()
-    }
-    
-    @objc private func toggleFrame(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.frameState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_frame", value: self.frameState)
-        
-        if self.boxState {
-            self.boxSettingsView?.state = .off
-            self.queue.sync {
-                self.boxState = false
-            }
-            Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_box", value: self.boxState)
-        }
-        
-        self.display()
-    }
-    
-    @objc private func toggleHistoryCount(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String, let num = Int(key) else { return }
-        self.queue.sync {
-            self.historyCount = num
-            
-            if num < self.points.count {
-                self.points = Array(self.points.suffix(num))
-            } else if num > self.points.count {
-                self.points = Array(repeating: (0, 0), count: num - self.points.count) + self.points
-            }
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_historyCount", value: self.historyCount)
-        
-        self.display()
-    }
-    
-    @objc private func toggleDownloadColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.queue.sync {
-            self.downloadColor = SColor.fromString(key, defaultValue: self.downloadColor)
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_downloadColor", value: self.downloadColor.key)
-        self.display()
-    }
-    
-    @objc private func toggleUploadColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.queue.sync {
-            self.uploadColor = SColor.fromString(key, defaultValue: self.uploadColor)
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_uploadColor", value: self.uploadColor.key)
-        self.display()
-    }
-    
-    @objc private func toggleGradientFill(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.gradientFillState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_gradientFill", value: self.gradientFillState)
-        self.display()
-    }
-    
-    @objc private func toggleScale(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String,
-              let value = Scale.allCases.first(where: { $0.key == key }) else { return }
-        self.queue.sync {
-            self.scaleState = value
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_scale", value: key)
-        self.display()
-    }
-    
-    @objc private func toggleReverseOrder(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.reverseOrderState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_reverseOrder", value: self.reverseOrderState)
-        self.display()
+        })
     }
 }

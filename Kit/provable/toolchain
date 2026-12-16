@@ -1,0 +1,6 @@
+# The host toolchain macmon's provable checks build with. provable's keys see only the flake, not
+# the Mac, so this file is what makes an Xcode or SDK upgrade run the checks again: the toolchain
+# check fails when this Mac differs, and `provable update toolchain` rewrites these lines, which
+# moves every check's key once committed. The signing team comes from the project (DEVELOPMENT_TEAM).
+xcode 27C47
+sdk 27.3

@@ -1,19 +1,8 @@
-//
-//  main.swift
-//  Battery
-//
-//  Created by Serhiy Mytrovtsiy on 06/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 import IOKit.ps
 
-struct Battery_Usage: Codable, RemoteType {
+nonisolated struct Battery_Usage: Codable, Sendable {
     var powerSource: String = ""
     var state: String? = nil
     var isCharged: Bool = false
@@ -45,22 +34,9 @@ struct Battery_Usage: Codable, RemoteType {
     
     var ups: UPS_Usage? = nil
     var available: Bool? = nil
-    
-    func remote() -> String? {
-        guard self.available == true else { return nil }
-        var powerSource = self.powerSource
-        if powerSource == "AC Power" {
-            powerSource = "ac"
-        } else if powerSource == "Battery Power" {
-            powerSource = "battery"
-        }
-        let health = self.designedCapacity > 1 && self.maxCapacity > 1 ? String(self.health) : ""
-        let string = "\(self.level),\(powerSource),\(self.isCharging ? 1 : 0),\(health),\(self.cycles)$"
-        return string
-    }
 }
 
-struct UPS_Usage: Codable {
+nonisolated struct UPS_Usage: Codable, Sendable {
     var name: String = ""
     var powerSource: String = ""
     var isBatteryPowered: Bool = false
@@ -110,14 +86,16 @@ public class Battery: Module {
         }
         
         self.settingsView.callback = { [weak self] in
+            let reader = self?.usageReader
             DispatchQueue.global(qos: .background).async {
-                self?.usageReader?.read()
+                reader?.read()
             }
         }
         self.settingsView.callbackWhenUpdateNumberOfProcesses = { [weak self] in
             self?.popupView.numberOfProcessesUpdated()
+            let reader = self?.processReader
             DispatchQueue.global(qos: .background).async {
-                self?.processReader?.read()
+                reader?.read()
             }
         }
         

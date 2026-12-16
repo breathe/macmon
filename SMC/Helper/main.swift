@@ -1,16 +1,15 @@
-//
-//  main.swift
-//  Helper
-//
-//  Created by Serhiy Mytrovtsiy on 17/11/2022
-//  Using Swift 5.0
-//  Running on macOS 13.0
-//
-//  Copyright © 2022 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Foundation
 import Security
+import Darwin
+
+// launchd stops the helper with SIGTERM; switch off any kernel trace on the way out.
+signal(SIGTERM, SIG_IGN)
+let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+terminate.setEventHandler {
+    FileIOTracer.shared.abort()
+    exit(0)
+}
+terminate.resume()
 
 let helper = Helper()
 helper.run()
@@ -39,7 +38,8 @@ final class HelperConnectionState {
     func beginShutdownIfIdle() -> Bool {
         self.lock.lock()
         defer { self.lock.unlock() }
-        guard self.hadConnection && self.connections.isEmpty else { return false }
+        // A running trace finishes (and switches kernel tracing off) before the helper exits.
+        guard self.hadConnection && self.connections.isEmpty && !FileIOTracer.shared.isActive && !Watcher.isActive else { return false }
         self.stopping = true
         return true
     }
@@ -47,32 +47,39 @@ final class HelperConnectionState {
 
 class Helper: NSObject, NSXPCListenerDelegate, HelperProtocol {
     private let listener: NSXPCListener
-    private let smcQueue = DispatchQueue(label: "eu.exelban.Stats.SMC.Helper.smcQueue")
     
     private let connectionState = HelperConnectionState()
     private var shouldQuitCheckInterval = 1.0
     
-    private var smc: String? = nil
+    private let network = NetworkStatisticsService()
     
     override init() {
-        self.listener = NSXPCListener(machServiceName: "eu.exelban.Stats.SMC.Helper")
+        self.listener = NSXPCListener(machServiceName: "net.breatheoften.macstats.SMC.Helper")
         super.init()
         self.listener.delegate = self
+        // Enforced by the system before shouldAcceptNewConnection runs: only the app itself, signed
+        // by the helper's own team, may connect. The certificate check below stays as a second layer.
+        if let team = Helper.ownTeamIdentifier() {
+            self.listener.setConnectionCodeSigningRequirement(
+                "identifier \"net.breatheoften.macstats\" and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+            )
+        } else {
+            NSLog("helper is not signed with a team identifier; relying on the certificate check only")
+        }
+    }
+    
+    private static func ownTeamIdentifier() -> String? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let info = info as? [String: Any] else { return nil }
+        return info[kSecCodeInfoTeamIdentifier as String] as? String
     }
     
     public func run() {
-        let args = CommandLine.arguments.dropFirst()
-        if !args.isEmpty && args.first == "uninstall" {
-            NSLog("detected uninstall command")
-            if let val = args.last, let pid: pid_t = Int32(val) {
-                while kill(pid, 0) == 0 {
-                    usleep(50000)
-                }
-            }
-            self.uninstallHelper()
-            exit(0)
-        }
-        
         self.listener.resume()
         while !self.connectionState.beginShutdownIfIdle() {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: self.shouldQuitCheckInterval))
@@ -98,7 +105,9 @@ class Helper: NSObject, NSXPCListenerDelegate, HelperProtocol {
         
         newConnection.exportedInterface = NSXPCInterface(with: HelperProtocol.self)
         newConnection.exportedObject = self
+        let id = ObjectIdentifier(newConnection) // the connection may be gone by the time this runs
         newConnection.invalidationHandler = { [weak self, weak newConnection] in
+            Watcher.connectionClosed(id)
             guard let connection = newConnection else { return }
             self?.connectionState.remove(connection)
         }
@@ -109,150 +118,76 @@ class Helper: NSObject, NSXPCListenerDelegate, HelperProtocol {
         return true
     }
     
-    private func uninstallHelper() {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.qualityOfService = QualityOfService.userInitiated
-        process.arguments = ["unload", "/Library/LaunchDaemons/eu.exelban.Stats.SMC.Helper.plist"]
-        do {
-            try process.run()
-            process.waitUntilExit()
-            
-            if process.terminationStatus != .zero {
-                NSLog("termination code: \(process.terminationStatus)")
-            }
-            NSLog("unloaded from launchctl")
-        } catch let err {
-            NSLog("launchctl unload: \(err)")
-        }
-        
-        do {
-            try FileManager.default.removeItem(at: URL(fileURLWithPath: "/Library/LaunchDaemons/eu.exelban.Stats.SMC.Helper.plist"))
-        } catch let err {
-            NSLog("plist deletion: \(err)")
-        }
-        NSLog("property list deleted")
-        
-        do {
-            try FileManager.default.removeItem(at: URL(fileURLWithPath: "/Library/PrivilegedHelperTools/eu.exelban.Stats.SMC.Helper"))
-        } catch let err {
-            NSLog("helper deletion: \(err)")
-        }
-        NSLog("smc helper deleted")
-    }
 }
 
 extension Helper {
     func version(completion: (String) -> Void) {
         completion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")
     }
-    func setSMCPath(_ path: String) {
-        var isDirectory: ObjCBool = false
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: path, isDirectory: &isDirectory),
-              !isDirectory.boolValue,
-              fm.isExecutableFile(atPath: path),
-              (try? fm.destinationOfSymbolicLink(atPath: path)) == nil else {
-            NSLog("rejected smc path: \(path)")
-            self.smc = nil
-            return
-        }
-        guard CodesignCheck.matchesSelf(path: path) else {
-            NSLog("rejected smc path (signature mismatch): \(path)")
-            self.smc = nil
-            return
-        }
-        self.smc = path
-    }
-    
-    func setFanMode(id: Int, mode: Int, completion: (String?) -> Void) {
-        self.smcQueue.sync {
-            let result = self.callSMC(["fan", "\(id)", "-m", "\(mode)"])
-            
-            if let error = result.error, !error.isEmpty {
-                NSLog("error set fan mode: \(error)")
-                completion(nil)
-                return
+    func processStats(completion: @escaping @Sendable (Data?) -> Void) {
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        
+        let estimate = proc_listallpids(nil, 0)
+        guard estimate > 0 else { return completion(nil) }
+        var pids = [pid_t](repeating: 0, count: Int(estimate) + 64)
+        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard count > 0 else { return completion(nil) }
+        
+        var result: [ProcessStats] = []
+        result.reserveCapacity(Int(count))
+        for pid in pids.prefix(Int(count)) {
+            var usage = rusage_info_v6()
+            let rc = withUnsafeMutablePointer(to: &usage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
             }
+            guard rc == 0 else { continue }
+            // rusage times are mach absolute time units.
+            let ticks = usage.ri_user_time &+ usage.ri_system_time
+            let nanoseconds = ticks / UInt64(timebase.denom) * UInt64(timebase.numer)
             
-            completion(result.output)
+            var name = [CChar](repeating: 0, count: 256)
+            let length = proc_name(pid, &name, UInt32(name.count))
+            let processName = pid == 0 ? "kernel_task" : (length > 0 ? String(decoding: name.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self) : "\(pid)")
+            result.append(ProcessStats(
+                pid: pid, name: processName, cpuTime: nanoseconds, memory: usage.ri_phys_footprint,
+                diskRead: usage.ri_diskio_bytesread, diskWritten: usage.ri_diskio_byteswritten, energy: usage.ri_energy_nj
+            ))
         }
+        completion(try? JSONEncoder().encode(result))
     }
     
-    func setFanSpeed(id: Int, value: Int, completion: (String?) -> Void) {
-        self.smcQueue.sync {
-            let result = self.callSMC(["fan", "\(id)", "-v", "\(value)"])
-            
-            if let error = result.error, !error.isEmpty {
-                NSLog("error set fan speed: \(error)")
-                completion(nil)
-                return
-            }
-            
-            completion(result.output)
+    func networkStats(completion: @escaping @Sendable (Data?) -> Void) {
+        guard let snapshot = self.network.snapshot() else { return completion(nil) }
+        completion(try? JSONEncoder().encode(snapshot))
+    }
+
+    func traceFileIO(seconds: Double, completion: @escaping @Sendable (Data?) -> Void) {
+        // Off the connection's queue: the trace takes seconds and other requests keep being served.
+        DispatchQueue.global(qos: .utility).async {
+            completion(try? JSONEncoder().encode(FileIOTracer.shared.trace(seconds: seconds)))
         }
     }
-    
-    func resetFanControl(completion: (String?) -> Void) {
-        self.smcQueue.sync {
-            let result = self.callSMC(["reset"])
-            if let error = result.error, !error.isEmpty {
-                NSLog("error reset fan control: \(error)")
-                completion(nil)
-                return
-            }
-            completion(result.output)
+
+    func watch(root: Int32, under: [String], output: FileHandle, completion: @escaping @Sendable (String?) -> Void) {
+        guard let connection = NSXPCConnection.current() else { return completion("no connection") }
+        let id = ObjectIdentifier(connection)
+        DispatchQueue.global(qos: .utility).async {
+            completion(Watcher.start(root: root, under: under, output: output, connection: id))
         }
     }
-    
-    public func callSMC(_ arguments: [String]) -> (output: String?, error: String?) {
-        guard let smc = self.smc else {
-            return (nil, "missing smc tool")
-        }
-        guard CodesignCheck.matchesSelf(path: smc) else {
-            return (nil, "smc tool failed signature validation")
-        }
-        
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: smc)
-        task.arguments = arguments
-        
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        
-        defer {
-            outputPipe.fileHandleForReading.closeFile()
-            errorPipe.fileHandleForReading.closeFile()
-        }
-        
-        task.standardOutput = outputPipe
-        task.standardError = errorPipe
-        
-        do {
-            try task.run()
-        } catch let err {
-            return (nil, "runSMC: \(err.localizedDescription)")
-        }
-        
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(data: outputData, encoding: .utf8)
-        let error = String(data: errorData, encoding: .utf8)
-        
-        return (output, error)
+
+    func renewWatch(completion: @escaping @Sendable (Bool) -> Void) {
+        guard let connection = NSXPCConnection.current() else { return completion(false) }
+        completion(Watcher.renew(connection: ObjectIdentifier(connection)))
     }
-    
-    func uninstall() {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/Library/PrivilegedHelperTools/eu.exelban.Stats.SMC.Helper")
-        process.qualityOfService = QualityOfService.userInitiated
-        process.arguments = ["uninstall", String(getpid())]
-        do {
-            try process.run()
-        } catch let err {
-            NSLog("uninstall: \(err)")
+
+    func stopWatching(completion: @escaping @Sendable (Bool) -> Void) {
+        guard let connection = NSXPCConnection.current() else { return completion(false) }
+        let id = ObjectIdentifier(connection)
+        DispatchQueue.global(qos: .utility).async {
+            completion(Watcher.stop(connection: id, reason: "lease"))
         }
-        exit(0)
     }
 }
 
@@ -281,21 +216,6 @@ struct CodesignCheck {
         guard !selfCerts.isEmpty else { return false }
         let clientCerts = try self.codeSigningCertificates(forAuditToken: token)
         return selfCerts == clientCerts
-    }
-    
-    public static func matchesSelf(path: String) -> Bool {
-        var staticCode: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess,
-              let code = staticCode else {
-            return false
-        }
-        do {
-            let selfCerts = try self.codeSigningCertificatesForSelf()
-            let fileCerts = try self.codeSigningCertificates(forStaticCode: code)
-            return !selfCerts.isEmpty && selfCerts == fileCerts
-        } catch {
-            return false
-        }
     }
     
     private static func codeSigningCertificatesForSelf() throws -> [SecCertificate] {

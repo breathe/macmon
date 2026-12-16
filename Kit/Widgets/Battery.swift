@@ -1,15 +1,5 @@
-//
-//  Battery.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 06/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class BatteryWidget: WidgetWrapper {
     private let textCache = WidgetTextCache()
@@ -421,69 +411,40 @@ public class BatteryWidget: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
+        let key = "\(self.title)_\(self.type.rawValue)"
         var additionalOptions = BatteryAdditionals
         if self.title == "Bluetooth" {
             additionalOptions = additionalOptions.filter({ $0.key == "none" || $0.key == "percentage" })
         }
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Additional information"), component: self.selectView(
-                action: #selector(self.toggleAdditional),
-                items: additionalOptions,
-                selected: self.additional
-            )),
-            PreferencesRow(localizedString("Hide additional information when full"), component: self.switchView(
-                action: #selector(self.toggleHideAdditionalWhenFull),
-                state: self.hideAdditionalWhenFull
-            )),
-            PreferencesRow(localizedString("Colorize"), component: self.switchView(
-                action: #selector(self.toggleColor),
-                state: self.colorState
-            )),
-            PreferencesRow("XL size", component: self.switchView(
-                action: #selector(self.toggleXLSize),
-                state: self.xlSizeState
-            )),
-            PreferencesRow(localizedString("Charger state inside the battery"), component: self.switchView(
-                action: #selector(self.toggleChargerIconInside),
-                state: self.chargerIconInside
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleAdditional(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.additional = key
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_additional", value: key)
-        self.display()
-    }
-    
-    @objc private func toggleHideAdditionalWhenFull(_ sender: NSControl) {
-        self.hideAdditionalWhenFull = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_hideAdditionalWhenFull", value: self.hideAdditionalWhenFull)
-        self.display()
-    }
-    
-    @objc private func toggleColor(_ sender: NSControl) {
-        self.colorState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_color", value: self.colorState)
-        self.display()
-    }
-    
-    @objc private func toggleXLSize(_ sender: NSControl) {
-        self.xlSizeState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_xlSize", value: self.xlSizeState)
-        self.display()
-    }
-    
-    @objc private func toggleChargerIconInside(_ sender: NSControl) {
-        self.chargerIconInside = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_chargerInside", value: self.chargerIconInside)
-        self.display()
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsPicker("Additional information", key: "\(key)_additional", defaultValue: self.additional, options: .list(additionalOptions)) { [weak self] in
+                    guard let self else { return }
+                    self.additional = Store.shared.string(key: "\(key)_additional", defaultValue: self.additional)
+                    self.display()
+                }
+                SettingsToggle("Hide additional information when full", key: "\(key)_hideAdditionalWhenFull", defaultValue: self.hideAdditionalWhenFull) { [weak self] in
+                    guard let self else { return }
+                    self.hideAdditionalWhenFull = Store.shared.bool(key: "\(key)_hideAdditionalWhenFull", defaultValue: self.hideAdditionalWhenFull)
+                    self.display()
+                }
+                SettingsToggle("Colorize", key: "\(key)_color", defaultValue: self.colorState) { [weak self] in
+                    guard let self else { return }
+                    self.colorState = Store.shared.bool(key: "\(key)_color", defaultValue: self.colorState)
+                    self.display()
+                }
+                SettingsToggle("XL size", key: "\(key)_xlSize", defaultValue: self.xlSizeState) { [weak self] in
+                    guard let self else { return }
+                    self.xlSizeState = Store.shared.bool(key: "\(key)_xlSize", defaultValue: self.xlSizeState)
+                    self.display()
+                }
+                SettingsToggle("Charger state inside the battery", key: "\(key)_chargerInside", defaultValue: self.chargerIconInside) { [weak self] in
+                    guard let self else { return }
+                    self.chargerIconInside = Store.shared.bool(key: "\(key)_chargerInside", defaultValue: self.chargerIconInside)
+                    self.display()
+                }
+            }
+        })
     }
 }
 
@@ -652,25 +613,16 @@ public class BatteryDetailsWidget: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Details"), component: self.selectView(
-                action: #selector(self.toggleMode),
-                items: BatteryInfo,
-                selected: self.mode
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleMode(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.queue.sync {
-            self.mode = key
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_mode", value: key)
-        self.display()
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsPicker("Details", key: "\(key)_mode", defaultValue: self.mode, options: .list(BatteryInfo)) { [weak self] in
+                    guard let self else { return }
+                    let mode = Store.shared.string(key: "\(key)_mode", defaultValue: self.mode)
+                    self.queue.sync { self.mode = mode }
+                    self.display()
+                }
+            }
+        })
     }
 }

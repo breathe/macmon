@@ -1,45 +1,8 @@
-//
-//  Kit.swift
-//  Tests
-//
-//  Created by Serhiy Mytrovtsiy on 04/07/2026.
-//  Using Swift 6.0.
-//  Running on macOS 26.5.
-//
-//  Copyright © 2026 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import XCTest
-import Kit
+import Synchronization
+@testable import Kit
 
 class KitTests: XCTestCase {
-    func testIsNewestVersion_release() throws {
-        XCTAssertFalse(isNewestVersion(currentVersion: "v2.11.0", latestVersion: "v2.11.0"))
-        XCTAssertTrue(isNewestVersion(currentVersion: "v2.11.0", latestVersion: "v2.11.1"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "v2.11.1", latestVersion: "v2.11.0"))
-        XCTAssertTrue(isNewestVersion(currentVersion: "v2.11.0", latestVersion: "v2.12.0"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "v2.12.0", latestVersion: "v2.11.5"))
-        XCTAssertTrue(isNewestVersion(currentVersion: "v2.11.0", latestVersion: "v3.0.0"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "v3.0.0", latestVersion: "v2.99.99"))
-    }
-    
-    func testIsNewestVersion_beta() throws {
-        XCTAssertFalse(isNewestVersion(currentVersion: "v2.11.0-beta1", latestVersion: "v2.11.0-beta1"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "v2.11.0-beta2", latestVersion: "v2.11.0-beta1"))
-        XCTAssertTrue(isNewestVersion(currentVersion: "v2.11.0-beta1", latestVersion: "v2.11.0-beta2"))
-        XCTAssertTrue(isNewestVersion(currentVersion: "v2.11.0-beta1", latestVersion: "v2.11.0"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "v2.11.0-beta1", latestVersion: "v2.10.9"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "v2.11.0", latestVersion: "v2.11.1-beta1"))
-        XCTAssertTrue(isNewestVersion(currentVersion: "v2.11.0-beta1", latestVersion: "v2.11.1-beta1"))
-    }
-    
-    func testIsNewestVersion_malformed() throws {
-        XCTAssertFalse(isNewestVersion(currentVersion: "v3", latestVersion: "v3.0.0"))
-        XCTAssertTrue(isNewestVersion(currentVersion: "v3", latestVersion: "v3.0.1"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "v3.0", latestVersion: "v3.0.0"))
-        XCTAssertFalse(isNewestVersion(currentVersion: "", latestVersion: ""))
-    }
-    
     func testUnitsGetReadableSpeed_byte() throws {
         XCTAssertEqual(Units(bytes: 0).getReadableSpeed(base: .byte), "0 KB/s")
         XCTAssertEqual(Units(bytes: 999).getReadableSpeed(base: .byte), "0 KB/s")
@@ -88,5 +51,68 @@ class KitTests: XCTestCase {
         XCTAssertEqual(Units(bytes: 99_999_000).getReadableSpeed(unit: "MB"), "100.00 MB/s")
         XCTAssertEqual(Units(bytes: 123_450_000).getReadableSpeed(unit: "MB"), "123.45 MB/s")
         XCTAssertEqual(Units(bytes: 1_000_000_000).getReadableSpeed(unit: "KB"), "1000000.00 KB/s")
+    }
+    
+    // Hardware details come from sysctl and the IORegistry, not system_profiler/diskutil.
+    func testSystemKitHardwareInfo() {
+        let device = SystemKit.shared.device
+        print("SystemKit: model \(device.model.id) \(device.model.name); gpu \(device.info.gpu?.map { "\($0.name ?? "-") \($0.cores ?? 0) cores" } ?? []); ram \(device.info.ram?.dimms.map { "\($0.size ?? "-") \($0.type ?? "-")" } ?? []); disk \(device.info.disk?.map { "\($0.name ?? "-") \($0.size ?? 0) \($0.fileSystem ?? "-")" } ?? [])")
+        XCTAssertFalse(device.model.id.isEmpty)
+        XCTAssertNotNil(device.info.gpu?.first?.name)
+        XCTAssertGreaterThan(device.info.gpu?.first?.cores ?? 0, 0)
+        XCTAssertNotNil(device.info.ram?.dimms.first?.size)
+        XCTAssertGreaterThan(device.info.disk?.first?.size ?? 0, 0)
+    }
+    
+    func testRepeaterSlowsDownForPowerAndHeat() {
+        XCTAssertEqual(RepeaterHub.slowdown(lowPower: false, thermal: .nominal), 1)
+        XCTAssertEqual(RepeaterHub.slowdown(lowPower: false, thermal: .fair), 1)
+        XCTAssertEqual(RepeaterHub.slowdown(lowPower: true, thermal: .nominal), 2)
+        XCTAssertEqual(RepeaterHub.slowdown(lowPower: false, thermal: .serious), 2)
+        XCTAssertEqual(RepeaterHub.slowdown(lowPower: true, thermal: .critical), 4)
+    }
+}
+
+// Counts its reads. Reads come from the shared Repeater's queues; the count is atomic.
+nonisolated private final class CountingReader: Reader<Int>, @unchecked Sendable {
+    // @unchecked Sendable: its only state, `reads`, is atomic.
+    let reads = Atomic<Int>(0)
+    override func setup() {
+        self.defaultInterval = 2
+        self.fastWhileViewed = true
+    }
+    override func read() {
+        self.reads.add(1, ordering: .relaxed)
+    }
+}
+
+final class ReaderIntervalTests: XCTestCase {
+    private func reads(_ reader: CountingReader, over seconds: TimeInterval) -> Int {
+        let start = reader.reads.load(ordering: .relaxed)
+        let waited = expectation(description: "waited")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { waited.fulfill() }
+        wait(for: [waited], timeout: seconds + 5)
+        return reader.reads.load(ordering: .relaxed) - start
+    }
+
+    // At rest it reads at its interval (2 s); while a view showing it is open (unlocked) every
+    // second; and it goes back to 2 s when the view closes.
+    @MainActor
+    func testFastWhileViewed() {
+        let reader = CountingReader(.CPU)
+        reader.initStoreValues(title: "ReaderIntervalTests")
+        reader.lock()
+        reader.start()
+        defer { reader.stop() }
+        _ = self.reads(reader, over: 1.5) // past the first read at start
+        let atRest = self.reads(reader, over: 6)
+        reader.unlock()
+        let viewed = self.reads(reader, over: 6)
+        reader.lock()
+        _ = self.reads(reader, over: 2.5)
+        let closed = self.reads(reader, over: 6)
+        XCTAssertTrue((2...4).contains(atRest), "at rest: \(atRest) reads in 6 s, expected about 3")
+        XCTAssertTrue((5...8).contains(viewed), "viewed: \(viewed) reads in 6 s, expected about 6")
+        XCTAssertTrue((2...4).contains(closed), "closed again: \(closed) reads in 6 s, expected about 3")
     }
 }

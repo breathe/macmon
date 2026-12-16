@@ -1,14 +1,3 @@
-//
-//  popup.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 11/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 
 public final class PopupCache<T> {
@@ -163,6 +152,11 @@ public class PopupWindow: NSPanel, NSWindowDelegate {
     }
     
     public func windowWillMove(_ notification: Notification) {
+        self.pin()
+    }
+
+    // Pinned, as dragging it does: it stays open until its close button (or a toggle) closes it.
+    public func pin() {
         self.viewController.setCloseButton(true)
         self.locked = true
     }
@@ -408,6 +402,7 @@ internal class PopupView: NSView {
 internal class HeaderView: NSStackView {
     private var titleView: NSTextField? = nil
     private var activityButton: NSButton?
+    private var keepAwakeButton: NSButton?
     
     private var title: String = ""
     private var isCloseAction: Bool = false
@@ -466,13 +461,29 @@ internal class HeaderView: NSStackView {
         settings.toolTip = localizedString("Open module")
         settings.focusRingType = .none
         
+        let keepAwake = NSButtonWithPadding()
+        keepAwake.frame = CGRect(x: 0, y: 0, width: 24, height: self.frame.height)
+        keepAwake.horizontalPadding = activity.frame.height - 24
+        keepAwake.bezelStyle = .regularSquare
+        keepAwake.translatesAutoresizingMaskIntoConstraints = false
+        keepAwake.imageScaling = .scaleNone
+        keepAwake.contentTintColor = .lightGray
+        keepAwake.isBordered = false
+        keepAwake.action = #selector(self.openKeepAwake)
+        keepAwake.target = self
+        keepAwake.focusRingType = .none
+        self.keepAwakeButton = keepAwake
+        self.keepAwakeChanged()
+        NotificationCenter.default.addObserver(self, selector: #selector(self.keepAwakeChanged), name: KeepAwake.changed, object: nil)
+        
         self.addArrangedSubview(activity)
         self.addArrangedSubview(title)
+        self.addArrangedSubview(keepAwake)
         self.addArrangedSubview(settings)
         
         NSLayoutConstraint.activate([
             title.widthAnchor.constraint(
-                equalToConstant: self.frame.width - activity.intrinsicContentSize.width - settings.intrinsicContentSize.width
+                equalToConstant: self.frame.width - activity.intrinsicContentSize.width - keepAwake.intrinsicContentSize.width - settings.intrinsicContentSize.width
             )
         ])
     }
@@ -501,11 +512,6 @@ internal class HeaderView: NSStackView {
             button.image = iconFromSymbol(name: "calendar", scale: .large)
             button.toolTip = localizedString("Open Calendar")
             return
-        } else if self.module == .remote {
-            button.action = #selector(self.openSystemStats)
-            button.image = iconFromSymbol(name: "globe", scale: .large)
-            button.toolTip = localizedString("Open System Stats")
-            return
         }
         
         button.action = #selector(self.openActivityMonitor)
@@ -528,10 +534,16 @@ internal class HeaderView: NSStackView {
         NSWorkspace.shared.open([], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
     
-    @objc func openSystemStats() {
-        guard let url = URL(string: "https://app.system-stats.com") else { return }
-        (self.window as? PopupWindow)?.dismissIfUnlocked()
-        NSWorkspace.shared.open(url)
+    @objc private func keepAwakeChanged() {
+        self.keepAwakeButton?.image = iconFromSymbol(name: KeepAwakeMenu.symbol, scale: .medium)
+        self.keepAwakeButton?.contentTintColor = KeepAwake.shared.mode == .off ? .lightGray : .controlAccentColor
+        self.keepAwakeButton?.toolTip = KeepAwakeMenu.status
+    }
+    
+    @objc private func openKeepAwake(_ sender: NSButton) {
+        // Right-aligned under the button: the popups sit near the screen's right edge.
+        let menu = KeepAwakeMenu.shared.makeMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: sender.bounds.width - menu.size.width, y: sender.isFlipped ? sender.bounds.height + 4 : -4), in: sender)
     }
     
     @objc func openSettings() {

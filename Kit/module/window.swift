@@ -1,15 +1,7 @@
-//
 //  settings.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 13/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
 
 import Cocoa
+import SwiftUI
 
 public protocol Settings_v: NSView {
     func load(widgets: [widget_t])
@@ -25,7 +17,6 @@ open class PreviewWrapper: NSStackView {
         
         self.orientation = .vertical
         self.distribution = .gravityAreas
-        self.setHuggingPriority(.required, for: .horizontal)
         self.translatesAutoresizingMaskIntoConstraints = false
         self.spacing = Constants.Settings.margin
         
@@ -81,47 +72,15 @@ open class PreviewWrapper: NSStackView {
     }
 }
 
+// A module's page in the settings window: its widgets, then tabs for module, widget, popup and
+// notification settings; or, when toggled, the module's live preview.
 open class Window: NSStackView {
-    private var config: module_c
-    private var widgets: [SWidget]
-    
-    private var widgetSelector: NSView?
-    private var segmentedControl: NSSegmentedControl?
-    private var tabView: NSTabView?
-    
-    private var modulePreview: PreviewWrapper?
-    private var moduleSettings: Settings_v?
-    private var popupSettings: Popup_p?
-    private var notificationsSettings: NotificationsWrapper?
-    
-    private var moduleSettingsContainer: NSStackView?
-    private var widgetSettingsContainer: NSStackView?
-    private var popupSettingsContainer: NSStackView?
-    private var notificationsSettingsContainer: NSStackView?
-    
-    private var enableControl: NSControl?
-    private var oneViewBtn: NSSwitch?
-    
-    private let noWidgetsView: EmptyView = EmptyView(msg: localizedString("No available widgets to configure"))
-    private let noPopupSettingsView: EmptyView = EmptyView(msg: localizedString("No options to configure for the popup in this module"))
-    private let noNotificationsView: EmptyView = EmptyView(msg: localizedString("No notifications available in this module"))
-    
-    private var globalOneView: Bool {
-        Store.shared.bool(key: "OneView", defaultValue: false)
-    }
-    private var oneViewState: Bool {
-        get { Store.shared.bool(key: "\(self.config.name)_oneView", defaultValue: false) }
-        set { Store.shared.set(key: "\(self.config.name)_oneView", value: newValue) }
-    }
-    
-    private var isPreviewAvailable: Bool
-    private var isPopupSettingsAvailable: Bool
-    private var isNotificationsSettingsAvailable: Bool
-    
-    private var previewView: NSView? = nil
-    private var previewScrollView: ScrollableStackView? = nil
-    private var disabledPreviewView: NSView? = nil
-    private var settingsView: NSView? = nil
+    private let model: ModulePageModel
+    private let previewModel = ModulePreviewState()
+    private let settingsView = NSStackView()
+    private let content = ScrollableStackView()
+    private var previewView: NSView?
+    private var overlay: NSView?
     
     init(
         config: module_c,
@@ -131,46 +90,50 @@ open class Window: NSStackView {
         popupSettings: Popup_p?,
         notificationsSettings: NotificationsWrapper?
     ) {
-        self.config = config
-        self.widgets = widgets
-        self.modulePreview = modulePreview
-        self.moduleSettings = moduleSettings
-        self.popupSettings = popupSettings
-        self.notificationsSettings = notificationsSettings
-        
-        self.isPreviewAvailable = config.previewConfig["available"] as? Bool ?? false
-        
-        self.isPopupSettingsAvailable = config.settingsConfig["popup"] as? Bool ?? false
-        self.isNotificationsSettingsAvailable = config.settingsConfig["notifications"] as? Bool ?? false
-        
+        self.model = ModulePageModel(
+            config: config, widgets: widgets, moduleSettings: moduleSettings,
+            popupSettings: (config.settingsConfig["popup"] as? Bool ?? false) ? popupSettings : nil,
+            notifications: (config.settingsConfig["notifications"] as? Bool ?? false) ? notificationsSettings : nil
+        )
         super.init(frame: NSRect.zero)
-        
         self.orientation = .vertical
         self.alignment = .leading
         self.distribution = .fill
-        self.setHuggingPriority(.required, for: .horizontal)
-        self.spacing = Constants.Settings.margin
         
-        let settingsView = self.settings()
-        self.settingsView = settingsView
-        self.addArrangedSubview(settingsView)
+        // Settings: the widget strip and tab picker (SwiftUI), then the selected tab's views (AppKit).
+        self.settingsView.orientation = .vertical
+        self.settingsView.alignment = .leading
+        self.settingsView.spacing = Constants.Settings.margin
+        self.settingsView.edgeInsets = NSEdgeInsets(top: 0, left: Constants.Settings.margin, bottom: Constants.Settings.margin, right: Constants.Settings.margin)
+        let header = NSHostingView(rootView: ModulePageHeader(model: self.model))
+        header.sizingOptions = [.intrinsicContentSize]
+        self.settingsView.addArrangedSubview(header)
+        self.settingsView.addArrangedSubview(self.content)
+        self.content.stackView.spacing = Constants.Settings.margin
+        header.widthAnchor.constraint(equalTo: self.settingsView.widthAnchor, constant: -Constants.Settings.margin * 2).isActive = true
+        self.content.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
+        self.addArrangedSubview(self.settingsView)
+        self.settingsView.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
         
-        if self.isPreviewAvailable, let previewView = self.preview() {
-            settingsView.isHidden = true
-            self.addArrangedSubview(previewView)
-            self.previewView = previewView
+        self.model.changed = { [weak self] in self?.showTab() }
+        self.showTab()
+        
+        if config.previewConfig["available"] as? Bool ?? false, let preview = modulePreview {
+            let view = self.makePreview(preview, module: config.name)
+            // Pages open on the preview; `--no-preview` (UI tests) opens them on their settings.
+            let startOnPreview = !CommandLine.arguments.contains("--no-preview")
+            self.settingsView.isHidden = startOnPreview
+            view.isHidden = !startOnPreview
+            self.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
+            self.previewView = view
         }
         
         NotificationCenter.default.addObserver(self, selector: #selector(self.listenForOneView), name: .toggleOneView, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(self.listenForToggleView), name: .togglePreview, object: nil)
-        
-        self.previewView?.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
-        self.segmentedControl?.widthAnchor.constraint(equalTo: self.widthAnchor, constant: -(Constants.Settings.margin*2)).isActive = true
-        self.widgetSelector?.widthAnchor.constraint(equalTo: self.widthAnchor, constant: -(Constants.Settings.margin*2)).isActive = true
-        self.moduleSettings?.widthAnchor.constraint(equalTo: self.widthAnchor, constant: -(Constants.Settings.margin*2)).isActive = true
     }
     
-    deinit {
+    isolated deinit {
         NotificationCenter.default.removeObserver(self, name: .toggleOneView, object: nil)
         NotificationCenter.default.removeObserver(self, name: .togglePreview, object: nil)
     }
@@ -180,669 +143,263 @@ open class Window: NSStackView {
     }
     
     public func setState(_ newState: Bool) {
-        toggleNSControlState(self.enableControl, state: newState ? .on : .off)
-        self.previewScrollView?.setAccessibilityHidden(!newState)
-        self.disabledPreviewView?.isHidden = newState
+        self.previewModel.enabled = newState
+        self.overlay?.isHidden = newState // so it never takes clicks meant for the preview
     }
     
-    private func preview() -> NSView? {
-        guard let v = self.modulePreview else { return nil }
-        
-        let view = NSView()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        
-        let scrollView: ScrollableStackView = ScrollableStackView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.stackView.edgeInsets = NSEdgeInsets(
-            top: 0,
-            left: Constants.Settings.margin,
-            bottom: Constants.Settings.margin,
-            right: Constants.Settings.margin
-        )
-        scrollView.stackView.addArrangedSubview(v)
-        view.addSubview(scrollView)
-        self.previewScrollView = scrollView
-        
-        let overlay = NSView()
+    // Puts the selected tab's views in the scroll area.
+    private func showTab() {
+        let stack = self.content.stackView
+        stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        var views: [NSView] = []
+        switch self.model.tab {
+        case .module:
+            if let view = self.model.moduleSettings { views = [view] }
+        case .widgets:
+            views = self.widgetSettingsViews()
+        case .popup:
+            if let view = self.model.popupSettings?.settings() { views = [view] }
+        case .notifications:
+            if let view = self.model.notifications { views = [view] }
+        }
+        for view in views {
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+    
+    private func widgetSettingsViews() -> [NSView] {
+        let active = self.model.ordered.filter { $0.isActive && $0.type != .label }
+        guard !active.isEmpty else {
+            return [hostedSettings(Text(localizedString("No available widgets to configure")).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 80))]
+        }
+        var views: [NSView] = []
+        if self.model.ordered.filter(\.isActive).count > 1 {
+            let name = self.model.config.name
+            views.append(hostedSettings(SettingsSection {
+                SettingsToggle("Merge widgets", key: "\(name)_oneView", defaultValue: false) {
+                    NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: ["module": name])
+                }
+                .disabled(Store.shared.bool(key: "OneView", defaultValue: false))
+            }))
+        }
+        for widget in active {
+            views.append(hostedSettings(HStack(spacing: 8) {
+                WidgetImage(image: widget.image)
+                    .padding(.horizontal, 2)
+                    .background(RoundedRectangle(cornerRadius: 2).fill(Color.white))
+                Text(widget.type.name()).font(.system(size: 13))
+            }))
+            views.append(widget.item.settings())
+        }
+        return views
+    }
+    
+    private func makePreview(_ preview: PreviewWrapper, module: String) -> NSView {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = ScrollableStackView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.stackView.edgeInsets = NSEdgeInsets(top: 0, left: Constants.Settings.margin, bottom: Constants.Settings.margin, right: Constants.Settings.margin)
+        scroll.stackView.addArrangedSubview(preview)
+        let overlay = NSHostingView(rootView: ModulePreviewOverlay(state: self.previewModel) {
+            NotificationCenter.default.post(name: .toggleModule, object: nil, userInfo: ["module": module, "state": true])
+        })
         overlay.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(overlay)
-        self.disabledPreviewView = overlay
-        
-        let background = NSVisualEffectView()
-        background.translatesAutoresizingMaskIntoConstraints = false
-        background.blendingMode = .withinWindow
-        background.material = .windowBackground
-        background.state = .active
-        background.alphaValue = 0.85
-        overlay.addSubview(background)
-        
-        let messageBackground = NSBox()
-        messageBackground.translatesAutoresizingMaskIntoConstraints = false
-        messageBackground.boxType = .custom
-        messageBackground.titlePosition = .noTitle
-        messageBackground.borderWidth = 0
-        messageBackground.cornerRadius = Constants.Settings.margin
-        messageBackground.fillColor = .windowBackgroundColor
-        overlay.addSubview(messageBackground)
-        
-        let message = NSStackView()
-        message.translatesAutoresizingMaskIntoConstraints = false
-        message.orientation = .vertical
-        message.alignment = .centerX
-        message.spacing = Constants.Settings.margin
-        
-        let title = NSTextField(wrappingLabelWithString: localizedString("Preview is unavailable while module is disabled."))
-        title.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
-        title.textColor = .labelColor
-        title.alignment = .center
-        message.addArrangedSubview(title)
-        
-        let button = NSButton(title: localizedString("Enable"), target: self, action: #selector(self.enableModule))
-        button.bezelStyle = .rounded
-        message.addArrangedSubview(button)
-        overlay.addSubview(message)
-        
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            
-            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            overlay.topAnchor.constraint(equalTo: view.topAnchor),
-            overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            
-            background.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-            background.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-            background.topAnchor.constraint(equalTo: overlay.topAnchor),
-            background.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            
-            messageBackground.leadingAnchor.constraint(equalTo: message.leadingAnchor, constant: -(Constants.Settings.margin*2)),
-            messageBackground.trailingAnchor.constraint(equalTo: message.trailingAnchor, constant: Constants.Settings.margin*2),
-            messageBackground.topAnchor.constraint(equalTo: message.topAnchor, constant: -(Constants.Settings.margin*2)),
-            messageBackground.bottomAnchor.constraint(equalTo: message.bottomAnchor, constant: Constants.Settings.margin*2),
-            
-            message.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            message.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
-            message.widthAnchor.constraint(lessThanOrEqualTo: overlay.widthAnchor, constant: -(Constants.Settings.margin*6))
-        ])
-        
-        return view
-    }
-    
-    private func settings() -> NSView {
-        let view = NSStackView()
-        view.orientation = .vertical
-        view.spacing = Constants.Settings.margin
-        view.edgeInsets = NSEdgeInsets(
-            top: 0,
-            left: Constants.Settings.margin,
-            bottom: Constants.Settings.margin,
-            right: Constants.Settings.margin
-        )
-        
-        if self.config.name == "Remote" {
-            let widgetSelector = WidgetSelectorView(module: self.config.name, widgets: self.widgets, stateCallback: self.loadWidget)
-            self.widgetSelector = widgetSelector
-            
-            view.addArrangedSubview(widgetSelector)
-            
-            if let settingsView = self.moduleSettings {
-                settingsView.load(widgets: self.widgets.filter { $0.isActive }.map { $0.type })
-                view.addArrangedSubview(settingsView)
-            }
-            
-            return view
+        overlay.sizingOptions = []
+        overlay.isHidden = self.previewModel.enabled
+        self.overlay = overlay
+        container.addSubview(scroll)
+        container.addSubview(overlay)
+        for view in [scroll, overlay] {
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                view.topAnchor.constraint(equalTo: container.topAnchor),
+                view.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
         }
-        
-        var labels: [String] = [
-            localizedString("Module"),
-            localizedString("Widgets")
-        ]
-        if self.isPopupSettingsAvailable {
-            labels.append(localizedString("Popup"))
-        }
-        if self.isNotificationsSettingsAvailable {
-            labels.append(localizedString("Notifications"))
-        }
-        
-        let segmentedControl = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: self, action: #selector(self.switchTabs))
-        segmentedControl.segmentDistribution = .fillEqually
-        segmentedControl.selectSegment(withTag: 0)
-        self.segmentedControl = segmentedControl
-        
-        let tabView = NSTabView()
-        tabView.tabViewType = .noTabsNoBorder
-        tabView.tabViewBorderType = .none
-        tabView.drawsBackground = false
-        self.tabView = tabView
-        
-        let moduleTab: NSTabViewItem = NSTabViewItem()
-        moduleTab.label = localizedString("Module")
-        moduleTab.view = {
-            let container = NSStackView()
-            container.translatesAutoresizingMaskIntoConstraints = false
-            
-            let scrollView = ScrollableStackView()
-            self.moduleSettingsContainer = scrollView.stackView
-            self.loadModuleSettings()
-            
-            container.addArrangedSubview(scrollView)
-            return container
-        }()
-        tabView.addTabViewItem(moduleTab)
-        
-        let widgetTab: NSTabViewItem = NSTabViewItem()
-        widgetTab.label = localizedString("Widgets")
-        widgetTab.view = {
-            let view = ScrollableStackView(frame: tabView.frame)
-            view.stackView.spacing = 0
-            self.widgetSettingsContainer = view.stackView
-            self.loadWidgetSettings()
-            return view
-        }()
-        tabView.addTabViewItem(widgetTab)
-        
-        if self.isPopupSettingsAvailable {
-            let popupTab: NSTabViewItem = NSTabViewItem()
-            popupTab.label = localizedString("Popup")
-            popupTab.view = {
-                let view = ScrollableStackView(frame: tabView.frame)
-                view.stackView.spacing = 0
-                self.popupSettingsContainer = view.stackView
-                self.loadPopupSettings()
-                return view
-            }()
-            tabView.addTabViewItem(popupTab)
-        }
-        
-        if self.isNotificationsSettingsAvailable {
-            let notificationsTab: NSTabViewItem = NSTabViewItem()
-            notificationsTab.label = localizedString("Notifications")
-            notificationsTab.view = {
-                let view = ScrollableStackView(frame: tabView.frame)
-                view.stackView.spacing = 0
-                self.notificationsSettingsContainer = view.stackView
-                self.loadNotificationsSettings()
-                return view
-            }()
-            tabView.addTabViewItem(notificationsTab)
-        }
-        
-        let widgetSelector = WidgetSelectorView(module: self.config.name, widgets: self.widgets, stateCallback: self.loadWidget)
-        
-        view.addArrangedSubview(widgetSelector)
-        view.addArrangedSubview(segmentedControl)
-        view.addArrangedSubview(tabView)
-        
-        return view
-    }
-    
-    private func loadWidget() {
-        self.loadModuleSettings()
-        self.loadWidgetSettings()
-    }
-    
-    private func loadModuleSettings() {
-        self.moduleSettingsContainer?.subviews.forEach{ $0.removeFromSuperview() }
-        
-        if let settingsView = self.moduleSettings {
-            settingsView.load(widgets: self.widgets.filter{ $0.isActive }.map{ $0.type })
-            self.moduleSettingsContainer?.addArrangedSubview(settingsView)
-        } else {
-            self.moduleSettingsContainer?.addArrangedSubview(NSView())
-        }
-    }
-    private func loadWidgetSettings() {
-        self.widgetSettingsContainer?.subviews.forEach{ $0.removeFromSuperview() }
-        let list = self.widgets.filter({ $0.isActive && $0.type != .label })
-        
-        guard !list.isEmpty else {
-            self.widgetSettingsContainer?.addArrangedSubview(self.noWidgetsView)
-            return
-        }
-        
-        if self.widgets.filter({ $0.isActive }).count > 1 {
-            let btn = self.switchView(
-                action: #selector(self.toggleOneView),
-                state: self.oneViewState
-            )
-            self.oneViewBtn = btn
-            self.widgetSettingsContainer?.addArrangedSubview(PreferencesSection([
-                PreferencesRow(localizedString("Merge widgets"), component: btn)
-            ]))
-        }
-        
-        for i in 0...list.count - 1 {
-            self.widgetSettingsContainer?.addArrangedSubview(WidgetSettings(
-                title: list[i].type.name(),
-                image: list[i].image,
-                settingsView: list[i].item.settings()
-            ))
-        }
-    }
-    
-    private func loadPopupSettings() {
-        self.popupSettingsContainer?.subviews.forEach{ $0.removeFromSuperview() }
-        
-        if let settingsView = self.popupSettings, let view = settingsView.settings() {
-            self.popupSettingsContainer?.addArrangedSubview(view)
-        } else {
-            self.popupSettingsContainer?.addArrangedSubview(self.noPopupSettingsView)
-        }
-    }
-    
-    private func loadNotificationsSettings() {
-        self.notificationsSettingsContainer?.subviews.forEach{ $0.removeFromSuperview() }
-        
-        if let notificationsView = self.notificationsSettings {
-            self.notificationsSettingsContainer?.addArrangedSubview(notificationsView)
-        } else {
-            self.notificationsSettingsContainer?.addArrangedSubview(self.noNotificationsView)
-        }
-    }
-    
-    @objc func switchTabs(sender: NSSegmentedControl) {
-        self.tabView?.selectTabViewItem(at: sender.selectedSegment)
-    }
-    
-    @objc private func enableModule() {
-        NotificationCenter.default.post(name: .toggleModule, object: nil, userInfo: ["module": self.config.name, "state": true])
-    }
-    
-    @objc private func toggleOneView(_ sender: NSControl) {
-        guard !self.globalOneView else { return }
-        self.oneViewState = controlState(sender)
-        NotificationCenter.default.post(name: .toggleOneView, object: nil, userInfo: ["module": self.config.name])
+        return container
     }
     
     @objc private func listenForOneView(_ notification: Notification) {
-        guard notification.userInfo?["module"] == nil else { return }
-        self.oneViewBtn?.isEnabled = !self.globalOneView
-        if !self.globalOneView {
-            self.oneViewBtn?.state = self.oneViewState ? .on : .off
-        }
+        guard notification.userInfo?["module"] == nil, self.model.tab == .widgets else { return }
+        self.showTab()
     }
     
     @objc private func listenForToggleView(_ notification: Notification) {
-        guard let moduleName = notification.userInfo?["module"], self.config.name == moduleName as? String else { return }
-        self.toggleView()
+        guard let name = notification.userInfo?["module"] as? String, name == self.model.config.name, let preview = self.previewView else { return }
+        preview.isHidden.toggle()
+        self.settingsView.isHidden.toggle()
+    }
+}
+
+@Observable
+final class ModulePageModel {
+    enum Tab: String, CaseIterable {
+        case module = "Module"
+        case widgets = "Widgets"
+        case popup = "Popup"
+        case notifications = "Notifications"
     }
     
-    private func toggleView() {
-        if let preview = self.previewView {
-            preview.isHidden = !preview.isHidden
+    let config: module_c
+    let widgets: [SWidget]
+    let moduleSettings: Settings_v?
+    let popupSettings: Popup_p?
+    let notifications: NotificationsWrapper?
+    var tab = Tab.module {
+        didSet { if tab != oldValue { self.changed() } }
+    }
+    var revision = 0 // bumps when the active widgets change
+    @ObservationIgnored var changed: () -> Void = {}
+    
+    init(config: module_c, widgets: [SWidget], moduleSettings: Settings_v?, popupSettings: Popup_p?, notifications: NotificationsWrapper?) {
+        self.config = config
+        self.widgets = widgets
+        self.moduleSettings = moduleSettings
+        self.popupSettings = popupSettings
+        self.notifications = notifications
+        self.reloadModuleSettings()
+    }
+    
+    var tabs: [Tab] {
+        Tab.allCases.filter { tab in
+            switch tab {
+            case .popup: return self.popupSettings != nil
+            case .notifications: return self.notifications != nil
+            default: return true
+            }
         }
-        if let settings = self.settingsView {
-            settings.isHidden = !settings.isHidden
+    }
+    
+    // Active widgets first (in their menu bar order), then the rest.
+    var ordered: [SWidget] {
+        _ = self.revision
+        let active = self.widgets.filter(\.isActive).sorted { $0.position < $1.position }
+        let inactive = self.widgets.filter { !$0.isActive }.sorted { $0.position < $1.position }
+        return active + inactive
+    }
+    
+    func toggle(_ widget: SWidget) {
+        widget.toggle(!widget.isActive)
+        self.renumber()
+        self.reloadModuleSettings()
+        self.changed()
+    }
+    
+    func move(_ widget: SWidget, by offset: Int) {
+        var active = self.ordered.filter(\.isActive)
+        guard let index = active.firstIndex(where: { $0 === widget }), active.indices.contains(index + offset) else { return }
+        active.swapAt(index, index + offset)
+        for (position, item) in active.enumerated() { item.position = position }
+        self.revision += 1
+        NotificationCenter.default.post(name: .widgetRearrange, object: nil, userInfo: ["module": self.config.name])
+        if self.tab == .widgets { self.changed() }
+    }
+    
+    private func renumber() {
+        for (position, item) in self.ordered.enumerated() { item.position = position }
+        self.revision += 1
+        NotificationCenter.default.post(name: .widgetRearrange, object: nil, userInfo: ["module": self.config.name])
+    }
+    
+    // Some module options only apply to certain widgets.
+    private func reloadModuleSettings() {
+        self.moduleSettings?.load(widgets: self.widgets.filter(\.isActive).map(\.type))
+    }
+}
+
+private struct ModulePageHeader: View {
+    let model: ModulePageModel
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: Constants.Settings.margin) {
+            WidgetStrip(model: self.model)
+            Picker("", selection: Binding(get: { self.model.tab }, set: { self.model.tab = $0 })) {
+                ForEach(self.model.tabs, id: \.self) { Text(localizedString($0.rawValue)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityIdentifier("moduleTabs")
         }
     }
 }
 
-private class WidgetSelectorView: NSStackView {
-    private var module: String
-    private var stateCallback: () -> Void = {}
-    private var moved: Bool = false
+// The module's widgets: click one to turn it on or off; right-click an active one to move it.
+private struct WidgetStrip: View {
+    let model: ModulePageModel
     
-    private var background: NSVisualEffectView = {
-        let view = NSVisualEffectView(frame: .zero)
-        view.blendingMode = .withinWindow
-        view.translatesAutoresizingMaskIntoConstraints = false
-        if #available(macOS 26.0, *) {
-            view.material = .titlebar
+    var body: some View {
+        let widgets = self.model.ordered
+        let activeCount = widgets.filter(\.isActive).count
+        HStack(spacing: Constants.Settings.margin) {
+            ForEach(Array(widgets.enumerated()), id: \.element.type) { index, widget in
+                if index == activeCount && activeCount > 0 {
+                    Divider().frame(height: Constants.Widget.height)
+                }
+                Button { self.model.toggle(widget) } label: {
+                    WidgetImage(image: widget.isActive || widget.image.isTemplate ? widget.image : grayscaleImage(widget.image) ?? widget.image)
+                        .opacity(widget.isActive ? 1 : 0.75)
+                        .padding(.horizontal, Constants.Widget.spacing)
+                        .frame(height: Constants.Widget.height)
+                        .background(RoundedRectangle(cornerRadius: 2).fill(Color.white))
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color(white: 0.87)))
+                }
+                .buttonStyle(.plain)
+                .help(widget.type.name())
+                .accessibilityIdentifier("widget_\(widget.type.rawValue)")
+                .accessibilityValue(widget.isActive ? "on" : "off")
+                .contextMenu {
+                    if widget.isActive {
+                        Button(localizedString("Move left")) { self.model.move(widget, by: -1) }.disabled(index == 0)
+                        Button(localizedString("Move right")) { self.model.move(widget, by: 1) }.disabled(index >= activeCount - 1)
+                    }
+                    Button(localizedString(widget.isActive ? "Remove from menu bar" : "Add to menu bar")) { self.model.toggle(widget) }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Constants.Settings.margin)
+        .background(RoundedRectangle(cornerRadius: 8).fill(.quinary))
+    }
+}
+
+// A widget's menu bar image on the white swatch; template images (the icon widget) draw in black.
+private struct WidgetImage: View {
+    let image: NSImage
+    
+    var body: some View {
+        if self.image.isTemplate {
+            Image(nsImage: self.image).renderingMode(.template).foregroundStyle(.black)
         } else {
-            view.material = .contentBackground
-        }
-        view.state = .active
-        view.wantsLayer = true
-        view.layer?.cornerRadius = 5
-        return view
-    }()
-    
-    private var separator: NSView?
-    
-    fileprivate init(module: String, widgets: [SWidget], stateCallback: @escaping () -> Void) {
-        self.module = module
-        self.stateCallback = stateCallback
-        
-        super.init(frame: NSRect.zero)
-        
-        self.translatesAutoresizingMaskIntoConstraints = false
-        self.edgeInsets = NSEdgeInsets(
-            top: Constants.Settings.margin,
-            left: Constants.Settings.margin,
-            bottom: Constants.Settings.margin,
-            right: Constants.Settings.margin
-        )
-        self.spacing = Constants.Settings.margin
-        
-        var active: [WidgetPreview] = []
-        var inactive: [WidgetPreview] = []
-        
-        if !widgets.isEmpty {
-            for i in 0...widgets.count - 1 {
-                let widget = widgets[i]
-                let preview = WidgetPreview(
-                    id: "\(widget.module)_\(widget.type)",
-                    type: widget.type,
-                    image: widget.image,
-                    isActive: widget.isActive, { [weak self] state in
-                        widget.toggle(state)
-                        self?.stateCallback()
-                })
-                if widget.isActive {
-                    active.append(preview)
-                } else {
-                    inactive.append(preview)
-                }
-            }
-        }
-        
-        active.sort(by: { $0.position < $1.position })
-        inactive.sort(by: { $0.position < $1.position })
-        
-        active.forEach { (widget: WidgetPreview) in
-            self.addArrangedSubview(widget)
-        }
-        
-        let separator = NSView()
-        separator.identifier = NSUserInterfaceItemIdentifier(rawValue: "separator")
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(self.isDarkMode ? 0.35 : 0.15).cgColor
-        self.addArrangedSubview(separator)
-        self.separator = separator
-        
-        inactive.forEach { (widget: WidgetPreview) in
-            self.addArrangedSubview(widget)
-        }
-        
-        self.addArrangedSubview(NSView())
-        self.addSubview(self.background, positioned: .below, relativeTo: .none)
-        
-        NSLayoutConstraint.activate([
-            self.heightAnchor.constraint(equalToConstant: Constants.Widget.height + (Constants.Settings.margin*2)),
-            separator.widthAnchor.constraint(equalToConstant: 1),
-            separator.heightAnchor.constraint(equalTo: self.heightAnchor, constant: -18),
-            self.background.widthAnchor.constraint(equalTo: self.widthAnchor)
-        ])
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    override func updateLayer() {
-        self.background.setFrameSize(self.frame.size)
-        self.separator?.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(self.isDarkMode ? 0.35 : 0.15).cgColor
-    }
-    
-    override func mouseUp(with event: NSEvent) {
-        guard !self.moved else { return }
-        let location = self.convert(event.locationInWindow, from: nil)
-        guard let targetIdx = self.views.firstIndex(where: { $0.hitTest(location) != nil }),
-              let separatorIdx = self.views.firstIndex(where: { $0.identifier?.rawValue == "separator" }),
-              self.views[targetIdx].identifier != nil, let view = self.views[targetIdx] as? WidgetPreview else {
-            super.mouseUp(with: event)
-            return
-        }
-        let newIdx = separatorIdx
-        
-        view.removeFromSuperviewWithoutNeedingDisplay()
-        self.insertArrangedSubview(view, at: newIdx)
-        self.layoutSubtreeIfNeeded()
-        
-        for (i, v) in self.views(in: .leading).compactMap({$0 as? WidgetPreview}).enumerated() {
-            v.position = i
-        }
-        
-        view.status(separatorIdx < targetIdx)
-        NotificationCenter.default.post(name: .widgetRearrange, object: nil, userInfo: ["module": self.module])
-    }
-    
-    override func mouseDown(with event: NSEvent) {
-        self.moved = false
-        let location = self.convert(event.locationInWindow, from: nil)
-        guard let targetIdx = self.views.firstIndex(where: { $0.hitTest(location) != nil }),
-              let separatorIdx = self.views.firstIndex(where: { $0.identifier?.rawValue == "separator" }),
-              let window = self.window, self.views[targetIdx].identifier != nil else {
-            super.mouseDragged(with: event)
-            return
-        }
-        
-        let view = self.views[targetIdx]
-        let copy = ViewCopy(view)
-        copy.zPosition = 2
-        copy.transform = CATransform3DMakeScale(0.9, 0.9, 1)
-        
-        // hide the original view, show the copy
-        view.subviews.forEach({ $0.isHidden = true })
-        self.layer?.addSublayer(copy)
-        
-        // hide the copy view, show the original
-        defer {
-            copy.removeFromSuperlayer()
-            view.subviews.forEach({ $0.isHidden = false })
-        }
-        
-        var newIdx = -1
-        let originCenter = view.frame.midX
-        let originX = view.frame.origin.x
-        let p0 = self.convert(event.locationInWindow, from: nil).x
-        
-        window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: 1e6, mode: .eventTracking) { event, stop in
-            guard let event = event else {
-                stop.pointee = true
-                return
-            }
-            
-            if event.type == .leftMouseDragged {
-                let p1 = self.convert(event.locationInWindow, from: nil).x
-                let diff = p1 - p0
-                
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                copy.frame.origin.x = originX + diff
-                CATransaction.commit()
-                
-                let reordered = self.views.map{
-                    (view: $0, x: $0 !== view ? $0.frame.midX : originCenter + diff)
-                }.sorted{ $0.x < $1.x }.map { $0.view }
-                
-                guard let nextIndex = reordered.firstIndex(of: view),
-                      let prevIndex = self.views.firstIndex(of: view) else {
-                    stop.pointee = true
-                    return
-                }
-                
-                if nextIndex != prevIndex && nextIndex != self.views.count - 1 {
-                    newIdx = nextIndex
-                    view.removeFromSuperviewWithoutNeedingDisplay()
-                    self.insertArrangedSubview(view, at: newIdx)
-                    self.layoutSubtreeIfNeeded()
-                    
-                    for (i, v) in self.views(in: .leading).compactMap({$0 as? WidgetPreview}).enumerated() {
-                        v.position = i
-                    }
-                }
-                self.moved = abs(diff) > 1
-            } else {
-                if newIdx != -1, let view = self.views[newIdx] as? WidgetPreview {
-                    if newIdx <= separatorIdx && newIdx < targetIdx {
-                        view.status(true)
-                    } else if newIdx >= separatorIdx {
-                        view.status(false)
-                    }
-                    NotificationCenter.default.post(name: .widgetRearrange, object: nil, userInfo: ["module": self.module])
-                }
-                
-                view.mouseUp(with: event)
-                stop.pointee = true
-                self.moved = true
-            }
+            Image(nsImage: self.image)
         }
     }
 }
 
-private class WidgetPreview: NSStackView {
-    private var stateCallback: (_ status: Bool) -> Void = {_ in }
-    
-    private let rgbImage: NSImage
-    private let grayImage: NSImage
-    private let imageView: NSImageView
-    
-    private var state: Bool
-    private let id: String
-    
-    fileprivate var position: Int {
-        get { Store.shared.int(key: "\(self.id)_position", defaultValue: 0) }
-        set { Store.shared.set(key: "\(self.id)_position", value: newValue) }
-    }
-    
-    fileprivate init(id: String, type: widget_t, image: NSImage, isActive: Bool, _ callback: @escaping (_ status: Bool) -> Void) {
-        self.id = id
-        self.stateCallback = callback
-        self.rgbImage = image
-        self.grayImage = type == .icon ? image : grayscaleImage(image) ?? image
-        self.imageView = NSImageView(frame: NSRect(origin: .zero, size: image.size))
-        self.state = isActive
-        
-        super.init(frame: NSRect(x: 0, y: 0, width: 0, height: Constants.Widget.height))
-        
-        self.wantsLayer = true
-        self.layer?.cornerRadius = 2
-        self.layer?.borderColor = NSColor(red: 221/255, green: 221/255, blue: 221/255, alpha: 1).cgColor
-        self.layer?.borderWidth = 1
-        self.layer?.backgroundColor = NSColor.white.cgColor
-        
-        self.identifier = NSUserInterfaceItemIdentifier(rawValue: type.rawValue)
-        self.setAccessibilityElement(true)
-        self.toolTip = type.name()
-        
-        self.orientation = .vertical
-        self.distribution = .fill
-        self.alignment = .centerY
-        self.spacing = 0
-        
-        self.imageView.image = isActive ? self.rgbImage : self.grayImage
-        self.imageView.alphaValue = isActive ? 1 : 0.75
-        if type == .icon {
-            self.imageView.imageScaling = .scaleNone
-            self.imageView.contentTintColor = .black
-        }
-        
-        self.addArrangedSubview(self.imageView)
-        
-        self.addTrackingArea(NSTrackingArea(
-            rect: NSRect(
-                x: Constants.Widget.spacing,
-                y: 0,
-                width: self.imageView.frame.width + Constants.Widget.spacing*2,
-                height: self.frame.height
-            ),
-            options: [NSTrackingArea.Options.activeAlways, NSTrackingArea.Options.mouseEnteredAndExited, NSTrackingArea.Options.activeInActiveApp],
-            owner: self,
-            userInfo: nil
-        ))
-        
-        NSLayoutConstraint.activate([
-            self.widthAnchor.constraint(equalToConstant: self.imageView.frame.width + Constants.Widget.spacing*2),
-            self.heightAnchor.constraint(equalToConstant: self.frame.height)
-        ])
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    fileprivate func status(_ newState: Bool) {
-        self.state = newState
-        self.stateCallback(newState)
-        self.imageView.image = newState ? self.rgbImage : self.grayImage
-        self.imageView.alphaValue = newState ? 1 : 0.8
-    }
-    
-    override func mouseEntered(with: NSEvent) {
-        NSCursor.pointingHand.set()
-        if !self.state {
-            self.imageView.image = self.rgbImage
-            self.imageView.alphaValue = 0.9
-        }
-    }
-    
-    override func mouseExited(with: NSEvent) {
-        NSCursor.arrow.set()
-        if !self.state {
-            self.imageView.image = self.grayImage
-            self.imageView.alphaValue = 0.8
-        }
-    }
+@Observable
+final class ModulePreviewState {
+    var enabled = true
 }
 
-private class WidgetSettings: NSStackView {
-    fileprivate init(title: String, image: NSImage, settingsView: NSView) {
-        super.init(frame: NSRect.zero)
-        
-        self.translatesAutoresizingMaskIntoConstraints = false
-        self.orientation = .vertical
-        self.spacing = 0
-        
-        self.addArrangedSubview(self.header(title, image))
-        self.addArrangedSubview(settingsView)
-    }
+// Covers the module's preview, with an Enable button, while the module is off.
+private struct ModulePreviewOverlay: View {
+    let state: ModulePreviewState
+    let enable: () -> Void
     
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    private func header(_ title: String, _ image: NSImage) -> NSView {
-        let container = NSStackView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.orientation = .horizontal
-        container.edgeInsets = NSEdgeInsets(
-            top: 6,
-            left: 0,
-            bottom: 6,
-            right: 0
-        )
-        container.spacing = 0
-        container.distribution = .equalCentering
-        
-        let content = NSStackView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        content.orientation = .vertical
-        content.distribution = .fill
-        content.spacing = 0
-        
-        let title: NSTextField = LabelField(frame: NSRect(x: 0, y: 0, width: 0, height: 0), title)
-        title.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        title.textColor = .textColor
-        
-        let imageContainer = NSStackView()
-        imageContainer.orientation = .vertical
-        imageContainer.spacing = 0
-        imageContainer.wantsLayer = true
-        imageContainer.layer?.backgroundColor = NSColor.white.cgColor
-        imageContainer.layer?.cornerRadius = 2
-        imageContainer.edgeInsets = NSEdgeInsets(
-            top: 2,
-            left: 2,
-            bottom: 2,
-            right: 2
-        )
-        
-        let imageView = NSImageView(frame: NSRect(origin: .zero, size: image.size))
-        imageView.image = image
-        
-        imageContainer.addArrangedSubview(imageView)
-        
-        content.addArrangedSubview(imageContainer)
-        content.addArrangedSubview(title)
-        
-        container.addArrangedSubview(NSView())
-        container.addArrangedSubview(content)
-        container.addArrangedSubview(NSView())
-        
-        return container
+    var body: some View {
+        if !self.state.enabled {
+            ZStack {
+                Rectangle().fill(.regularMaterial)
+                VStack(spacing: Constants.Settings.margin) {
+                    Text(localizedString("Preview is unavailable while module is disabled."))
+                        .font(.system(size: 16, weight: .semibold)).multilineTextAlignment(.center)
+                    Button(localizedString("Enable"), action: self.enable)
+                }
+                .padding(Constants.Settings.margin * 2)
+                .background(RoundedRectangle(cornerRadius: Constants.Settings.margin).fill(Color(nsColor: .windowBackgroundColor)))
+            }
+        }
     }
 }

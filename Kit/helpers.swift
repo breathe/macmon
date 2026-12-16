@@ -1,16 +1,7 @@
-//
-//  helpers.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 29/09/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
 // swiftlint:disable file_length
 
 import Cocoa
+import Synchronization
 import ServiceManagement
 import UserNotifications
 import WebKit
@@ -18,89 +9,65 @@ import Metal
 import IOKit.pwr_mgt
 import WidgetKit
 
-public let machHostPort: mach_port_t = mach_host_self()
+nonisolated public let machHostPort: mach_port_t = mach_host_self()
 
-public struct LaunchAtLogin {
-    private static let id = "\(Bundle.main.bundleIdentifier!).LaunchAtLogin"
-    
+// Whether the app opens at login: registered with SMAppService, or started by a launch agent the
+// user's configuration declares (home-manager's, say). The agent sets MACMON_LAUNCH_AGENT to its
+// label; the app remembers it, so it knows it's managed even when opened from Finder, for as long
+// as the agent's plist is installed.
+public enum LaunchAtLogin {
+    private static let agentKey = "LaunchAtLogin_agent"
+
+    // Whether this process was started by that launch agent (not opened from Finder).
+    public static var startedByAgent: Bool {
+        !(ProcessInfo.processInfo.environment["MACMON_LAUNCH_AGENT"] ?? "").isEmpty
+    }
+
+    // The launch agent that starts the app, when one does.
+    public static let agent: String? = {
+        if let label = ProcessInfo.processInfo.environment["MACMON_LAUNCH_AGENT"], !label.isEmpty {
+            Store.shared.set(key: agentKey, value: label)
+            return label
+        }
+        guard Store.shared.exist(key: agentKey) else { return nil }
+        let label = Store.shared.string(key: agentKey, defaultValue: "")
+        let plist = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/\(label).plist")
+        if !label.isEmpty && FileManager.default.fileExists(atPath: plist.path) { return label }
+        Store.shared.remove(agentKey)
+        return nil
+    }()
+
+    // With a launch agent, a login item would start a second copy: drop it.
+    public static func dropLoginItemIfManaged() {
+        // Only the installed copy asks: asking moves macOS's record to the copy that asks.
+        guard let agent, SMCHelper.atPlace, SMAppService.mainApp.status == .enabled else { return }
+        info("started by the launch agent \(agent); removing the login item")
+        try? SMAppService.mainApp.unregister()
+    }
+
     public static var isEnabled: Bool {
-        get {
-            if #available(macOS 13, *) {
-                return isEnabledNext
-            } else {
-                return isEnabledLegacy
-            }
-        }
+        get { agent != nil || (SMCHelper.atPlace && SMAppService.mainApp.status == .enabled) }
         set {
-            if #available(macOS 13, *) {
-                isEnabledNext = newValue
-            } else {
-                isEnabledLegacy = newValue
-            }
-        }
-    }
-    
-    private static var isEnabledLegacy: Bool {
-        get {
-            guard let jobs = (LaunchAtLogin.self as DeprecationWarningWorkaround.Type).jobsDict else {
-                return false
-            }
-            let job = jobs.first { $0["Label"] as! String == id }
-            return job?["OnDemand"] as? Bool ?? false
-        }
-        set {
-            SMLoginItemSetEnabled(id as CFString, newValue)
-        }
-    }
-    
-    @available(macOS 13, *)
-    private static var isEnabledNext: Bool {
-        get { SMAppService.mainApp.status == .enabled }
-        set {
+            guard agent == nil, SMCHelper.atPlace else { return }
             do {
                 if newValue {
-                    if SMAppService.mainApp.status == .enabled {
-                        try? SMAppService.mainApp.unregister()
-                    }
                     try SMAppService.mainApp.register()
                 } else {
                     try SMAppService.mainApp.unregister()
                 }
             } catch {
-                print("failed to \(newValue ? "enable" : "disable") launch at login: \(error.localizedDescription)")
+                error_msg("failed to \(newValue ? "enable" : "disable") launch at login: \(error.localizedDescription)")
             }
         }
     }
-    
-    public static func migrate() {
-        guard #available(macOS 13, *), !Store.shared.exist(key: "LaunchAtLoginNext") else {
-            return
-        }
-        
-        Store.shared.set(key: "LaunchAtLoginNext", value: true)
-        isEnabledNext = isEnabledLegacy
-        isEnabledLegacy = false
-        try? SMAppService.loginItem(identifier: id).unregister()
-    }
 }
 
-private protocol DeprecationWarningWorkaround {
-    static var jobsDict: [[String: AnyObject]]? { get }
-}
-
-extension LaunchAtLogin: DeprecationWarningWorkaround {
-    @available(*, deprecated)
-    static var jobsDict: [[String: AnyObject]]? {
-        SMCopyAllJobDictionaries(kSMDomainUserLaunchd)?.takeRetainedValue() as? [[String: AnyObject]]
-    }
-}
-
-public protocol KeyValue_p {
+nonisolated public protocol KeyValue_p {
     var key: String { get }
     var value: String { get }
 }
 
-public struct KeyValue_t: KeyValue_p, Codable {
+nonisolated public struct KeyValue_t: KeyValue_p, Codable {
     public let key: String
     public let value: String
     public let additional: Any?
@@ -129,7 +96,7 @@ public struct KeyValue_t: KeyValue_p, Codable {
     }
 }
 
-public struct Units {
+nonisolated public struct Units {
     public let bytes: Int64
     
     public init(bytes: Int64) {
@@ -199,7 +166,7 @@ public struct Units {
     }
 }
 
-public struct DiskSize {
+nonisolated public struct DiskSize {
     public let value: Int64
     
     public init(_ size: Int64) {
@@ -286,64 +253,6 @@ public class ValueField: NSTextField {
     }
 }
 
-public class StatusBadgeView: NSStackView {
-    private var status: Bool?
-    private let ok: String
-    private let notOk: String
-    private let labelField: NSTextField = LabelField("")
-    
-    public override var intrinsicContentSize: CGSize {
-        return CGSize(width: self.bounds.width, height: self.bounds.height)
-    }
-    
-    private var color: CGColor {
-        if let status {
-            return status ? NSColor.systemGreen.cgColor : NSColor.systemRed.cgColor
-        }
-        return NSColor.secondaryLabelColor.cgColor
-    }
-    private var label: String {
-        if let status {
-            return status ? localizedString(self.ok) : localizedString(self.notOk)
-        }
-        return ""
-    }
-    
-    public init(frame: NSRect = NSRect(origin: .zero, size: NSSize(width: 50, height: 14)), _ status: Bool? = nil, ok: String = "UP", notOk: String = "DOWN") {
-        self.status = status
-        self.ok = ok
-        self.notOk = notOk
-        
-        super.init(frame: frame)
-        
-        self.orientation = .horizontal
-        self.distribution = .fill
-        self.spacing = 0
-        self.wantsLayer = true
-        self.layer?.cornerRadius = 4
-        self.layer?.backgroundColor = self.color
-        
-        self.labelField.autoresizingMask = [.width, .height]
-        self.labelField.alignment = .center
-        self.labelField.textColor = .white
-        self.labelField.stringValue = self.label
-        self.labelField.font = NSFont.systemFont(ofSize: 11, weight: .light)
-        
-        self.addArrangedSubview(self.labelField)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func setStatus(_ value: Bool?) {
-        guard self.status != value else { return }
-        self.status = value
-        self.labelField.stringValue = self.label
-        self.layer?.backgroundColor = self.color
-    }
-}
-
 public var isRTL: Bool {
     NSApp.userInterfaceLayoutDirection == .rightToLeft
 }
@@ -375,235 +284,7 @@ public extension NSBezierPath {
     }
 }
 
-public func separatorView(_ title: String, origin: NSPoint = NSPoint(x: 0, y: 0), width: CGFloat = 0, rightInset: CGFloat = 0) -> NSView {
-    let view: NSView = NSView(frame: NSRect(x: origin.x, y: origin.y, width: width, height: 30))
-    view.heightAnchor.constraint(equalToConstant: view.bounds.height).isActive = true
-    
-    let labelView = NSTextField(labelWithString: title)
-    labelView.translatesAutoresizingMaskIntoConstraints = false
-    labelView.alignment = .center
-    labelView.font = .systemFont(ofSize: 11)
-    labelView.textColor = .secondaryLabelColor
-    labelView.alphaValue = 0.65
-    labelView.setContentHuggingPriority(.required, for: .horizontal)
-    labelView.setContentCompressionResistancePriority(.required, for: .horizontal)
-    
-    let leftLine = NSBox()
-    leftLine.translatesAutoresizingMaskIntoConstraints = false
-    leftLine.boxType = .separator
-    
-    let rightLine = NSBox()
-    rightLine.translatesAutoresizingMaskIntoConstraints = false
-    rightLine.boxType = .separator
-    
-    view.addSubview(leftLine)
-    view.addSubview(labelView)
-    view.addSubview(rightLine)
-    
-    let gap: CGFloat = 8
-    NSLayoutConstraint.activate([
-        labelView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-        labelView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        
-        leftLine.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-        leftLine.trailingAnchor.constraint(equalTo: labelView.leadingAnchor, constant: -gap),
-        leftLine.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        leftLine.heightAnchor.constraint(equalToConstant: 1),
-        
-        rightLine.leadingAnchor.constraint(equalTo: labelView.trailingAnchor, constant: gap),
-        rightLine.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -rightInset),
-        rightLine.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        rightLine.heightAnchor.constraint(equalToConstant: 1)
-    ])
-    
-    return view
-}
-
-public func popupBadgeRow(_ view: NSView? = nil, title: String, status: Bool? = nil, ok: String = "UP", notOk: String = "DOWN") -> (LabelField, StatusBadgeView, NSView) {
-    let width = view?.frame.width ?? 0
-    let height: CGFloat = 22
-    let rowView: NSView = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-    
-    let labelWidth = title.widthOfString(usingFont: .systemFont(ofSize: 12, weight: .regular)) + 4
-    let labelView: LabelField = LabelField(frame: NSRect(x: isRTL ? width - labelWidth : 0, y: (height-16)/2, width: labelWidth, height: 16), title)
-    
-    let badgeView = StatusBadgeView(frame: NSRect(x: isRTL ? 0 : rowView.frame.width - 50, y: (height-14)/2, width: 50, height: 14), status, ok: ok, notOk: notOk)
-    badgeView.autoresizingMask = isRTL ? [.maxXMargin] : [.minXMargin]
-    
-    rowView.addSubview(labelView)
-    rowView.addSubview(badgeView)
-    
-    if let view = view as? NSStackView {
-        rowView.heightAnchor.constraint(equalToConstant: rowView.bounds.height).isActive = true
-        view.addArrangedSubview(rowView)
-    } else if let view {
-        view.addSubview(rowView)
-    }
-    
-    return (labelView, badgeView, rowView)
-}
-
-public func popupRow(_ view: NSView? = nil, title: String, value: String, multiline: Bool = false) -> (LabelField, ValueField, NSView) {
-    let lines: CGFloat = CGFloat(multiline ? value.filter { $0 == "\n" }.count + 1 : 1)
-    let width = view?.frame.width ?? 0
-    let height = multiline ? ((lines*16) + (22-16)): 22
-    
-    let rowView: NSView = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-    
-    let labelWidth = title.widthOfString(usingFont: .systemFont(ofSize: 12, weight: .regular)) + 4
-    let labelView: LabelField = LabelField(frame: NSRect(x: isRTL ? width - labelWidth : 0, y: ((22-16)/2) + ((lines-1)*16), width: labelWidth, height: 16), title)
-    let valueView: ValueField = ValueField(frame: NSRect(x: isRTL ? 0 : labelWidth, y: (22-16)/2, width: rowView.frame.width - labelWidth, height: multiline ? 16*lines : 16), value)
-    
-    if multiline {
-        valueView.cell?.usesSingleLineMode = false
-    }
-    
-    rowView.addSubview(labelView)
-    rowView.addSubview(valueView)
-    
-    if let view = view as? NSStackView {
-        rowView.heightAnchor.constraint(equalToConstant: rowView.bounds.height).isActive = true
-        view.addArrangedSubview(rowView)
-    } else if let view {
-        view.addSubview(rowView)
-    }
-    
-    return (labelView, valueView, rowView)
-}
-
-public func portalRow(_ v: NSStackView, title: String, value: String = "", isSelectable: Bool = false) -> (LabelField, ValueField, NSStackView) {
-    let view: NSStackView = NSStackView()
-    view.orientation = .horizontal
-    view.distribution = .fillProportionally
-    view.spacing = 1
-    
-    let labelView: LabelField = LabelField(title)
-    labelView.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-    
-    let valueView: ValueField = ValueField(value)
-    valueView.isSelectable = isSelectable
-    valueView.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-    
-    view.addArrangedSubview(labelView)
-    view.addArrangedSubview(NSView())
-    view.addArrangedSubview(valueView)
-    
-    v.addArrangedSubview(view)
-    
-    view.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true
-    
-    return (labelView, valueView, view)
-}
-
-public func popupWithColorRow(_ view: NSView, color: NSColor, title: String, value: String) -> (ColorBlock, LabelField, ValueField) {
-    let rowView: NSView = NSView(frame: NSRect(x: 0, y: 0, width: view.frame.width, height: 22))
-    
-    let width = rowView.frame.width
-    let colorView: ColorBlock = ColorBlock(frame: NSRect(x: isRTL ? width - 13 : 3, y: 6, width: 10, height: 10), color: color)
-    let labelWidth = min(180, title.widthOfString(usingFont: .systemFont(ofSize: 13, weight: .regular)) + 5)
-    let labelView: LabelField = LabelField(frame: NSRect(x: isRTL ? width - 18 - labelWidth : 18, y: (22-16)/2, width: labelWidth, height: 16), title)
-    let valueView: ValueField = ValueField(frame: NSRect(x: isRTL ? 0 : 18 + labelWidth, y: (22-16)/2, width: width - labelWidth - 18, height: 16), value)
-    
-    rowView.addSubview(colorView)
-    rowView.addSubview(labelView)
-    rowView.addSubview(valueView)
-    
-    if let view = view as? NSStackView {
-        rowView.heightAnchor.constraint(equalToConstant: rowView.bounds.height).isActive = true
-        view.addArrangedSubview(rowView)
-    } else {
-        view.addSubview(rowView)
-    }
-    
-    return (colorView, labelView, valueView)
-}
-
-public func portalWithColorRow(_ v: NSStackView, color: NSColor, title: String) -> (NSView, ValueField) {
-    let view: NSStackView = NSStackView()
-    view.orientation = .horizontal
-    view.distribution = .fillProportionally
-    view.spacing = 1
-    
-    let colorView: ColorBlock = ColorBlock(frame: NSRect(x: 3, y: 6, width: 10, height: 10), color: color)
-    
-    let labelView: LabelField = LabelField(title)
-    labelView.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-    
-    let valueView: ValueField = ValueField()
-    valueView.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-    
-    view.addArrangedSubview(colorView)
-    view.addArrangedSubview(labelView)
-    view.addArrangedSubview(NSView())
-    view.addArrangedSubview(valueView)
-    
-    v.addArrangedSubview(view)
-    
-    view.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true
-    
-    return (colorView, valueView)
-}
-
-public func previewBadgeRow(_ view: NSStackView?, title: String, status: Bool? = nil) -> StatusBadgeView {
-    let row: NSStackView = NSStackView(frame: NSRect.zero)
-    row.heightAnchor.constraint(equalToConstant: 22).isActive = true
-    row.orientation = .horizontal
-    row.distribution = .fill
-    row.spacing = 1
-    
-    let labelView: LabelField = LabelField(title)
-    labelView.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-    
-    let badgeView = StatusBadgeView(status)
-    
-    row.addArrangedSubview(labelView)
-    row.addArrangedSubview(NSView())
-    row.addArrangedSubview(badgeView)
-    
-    if let view {
-        view.addArrangedSubview(row)
-    }
-    
-    return badgeView
-}
-
-public func previewRow(_ view: NSStackView?, space: Bool = true, color: NSColor? = nil, title: String = "", value: String = "") -> ValueField {
-    let row: NSStackView = NSStackView(frame: NSRect.zero)
-    row.heightAnchor.constraint(equalToConstant: 22).isActive = true
-    row.orientation = .horizontal
-    row.distribution = .fill
-    row.spacing = 1
-    
-    if let color {
-        let colorView: NSView = NSView()
-        colorView.widthAnchor.constraint(equalToConstant: 10).isActive = true
-        colorView.heightAnchor.constraint(equalToConstant: 10).isActive = true
-        colorView.wantsLayer = true
-        colorView.layer?.backgroundColor = color.cgColor
-        colorView.layer?.cornerRadius = 2
-        
-        row.addArrangedSubview(colorView)
-    }
-    
-    let labelView: LabelField = LabelField(title)
-    labelView.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-    let valueView: ValueField = ValueField(value)
-    valueView.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-    
-    row.addArrangedSubview(labelView)
-    if space {
-        row.addArrangedSubview(NSView())
-    }
-    row.addArrangedSubview(valueView)
-    
-    if let view {
-        view.addArrangedSubview(row)
-    }
-    
-    return valueView
-}
-
-public extension Array where Element: Hashable {
+nonisolated public extension Array where Element: Hashable {
     func difference(from other: [Element]) -> [Element] {
         let thisSet = Set(self)
         let otherSet = Set(other)
@@ -615,112 +296,6 @@ public func toggleNSControlState(_ control: NSControl?, state: NSControl.StateVa
     if let checkbox = control as? NSSwitch {
         checkbox.state = state
     }
-}
-
-public func syncShell(_ args: String) -> String {
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/bin/sh")
-    task.arguments = ["-c", args]
-    let pipe = Pipe()
-    
-    task.standardOutput = pipe
-    do {
-        try task.run()
-    } catch let err {
-        error("syncShell: \(err.localizedDescription)")
-        return ""
-    }
-    task.waitUntilExit()
-    
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    let output = String(data: data, encoding: .utf8) ?? ""
-    
-    return output
-}
-
-public func isNewestVersion(currentVersion: String, latestVersion: String) -> Bool {
-    let currentNumber = currentVersion.replacingOccurrences(of: "v", with: "")
-    let latestNumber = latestVersion.replacingOccurrences(of: "v", with: "")
-    
-    let currentArray = currentNumber.condenseWhitespace().split(separator: ".")
-    let latestArray = latestNumber.condenseWhitespace().split(separator: ".")
-    let component: ([Substring], Int) -> Int = { arr, i in
-        arr.indices.contains(i) ? Int(arr[i]) ?? 0 : 0
-    }
-    
-    var current = Version(major: component(currentArray, 0), minor: component(currentArray, 1), patch: component(currentArray, 2))
-    var latest = Version(major: component(latestArray, 0), minor: component(latestArray, 1), patch: component(latestArray, 2))
-    
-    if let patch = currentArray.last, patch.contains("-") {
-        let arr = patch.split(separator: "-")
-        if let patchNumber = arr.first {
-            current.patch = Int(patchNumber) ?? 0
-        }
-        if let beta = arr.last {
-            current.beta = Int(beta.replacingOccurrences(of: "beta", with: "")) ?? 0
-        }
-    }
-    
-    if let patch = latestArray.last, patch.contains("-") {
-        let arr = patch.split(separator: "-")
-        if let patchNumber = arr.first {
-            latest.patch = Int(patchNumber) ?? 0
-        }
-        if let beta = arr.last {
-            latest.beta = Int(beta.replacingOccurrences(of: "beta", with: "")) ?? 0
-        }
-    }
-    
-    // current is not beta + latest is not beta
-    if current.beta == nil && latest.beta == nil {
-        if latest.major > current.major {
-            return true
-        }
-        
-        if latest.minor > current.minor && latest.major >= current.major {
-            return true
-        }
-        
-        if latest.patch > current.patch && latest.minor >= current.minor && latest.major >= current.major {
-            return true
-        }
-    }
-    
-    // current version is beta + last version is not beta
-    if current.beta != nil && latest.beta == nil {
-        if latest.major > current.major {
-            return true
-        }
-        
-        if latest.minor > current.minor && latest.major >= current.major {
-            return true
-        }
-        
-        if latest.patch >= current.patch && latest.minor >= current.minor && latest.major >= current.major {
-            return true
-        }
-    }
-    
-    // current version is beta + last version is beta
-    if current.beta != nil && latest.beta != nil {
-        if latest.major > current.major {
-            return true
-        }
-        
-        if latest.minor > current.minor && latest.major >= current.major {
-            return true
-        }
-        
-        if latest.patch >= current.patch && latest.minor >= current.minor && latest.major >= current.major {
-            return true
-        }
-        
-        if latest.beta! > current.beta! && latest.patch >= current.patch && latest.minor >= current.minor && latest.major >= current.major {
-            return true
-        }
-    }
-    
-    return false
 }
 
 public func showNotification(title: String, subtitle: String? = nil, userInfo: [AnyHashable: Any] = [:], delegate: UNUserNotificationCenterDelegate? = nil) -> String {
@@ -753,12 +328,13 @@ public func removeNotification(_ id: String) {
     center.removeDeliveredNotifications(withIdentifiers: [id])
 }
 
-public struct TopProcess: Codable, Process_p {
+nonisolated public struct TopProcess: Codable, Process_p, Sendable {
     public var pid: Int
     public var name: String
     public var usage: Double
-    public var icon: NSImage {
-        get { ProcessIconCache.shared.icon(for: self.pid) }
+    public var memory: Double? = nil // bytes, where the reader provides it (e.g. GPU memory)
+    @MainActor public var icon: NSImage {
+        ProcessIconCache.shared.icon(for: self.pid)
     }
     
     public init(pid: Int, name: String, usage: Double) {
@@ -768,7 +344,7 @@ public struct TopProcess: Codable, Process_p {
     }
 }
 
-public func fetchIOService(_ name: String) -> [NSDictionary]? {
+public nonisolated func fetchIOService(_ name: String) -> [NSDictionary]? {
     var iterator: io_iterator_t = io_iterator_t()
     var obj: io_registry_entry_t = 1
     var list: [NSDictionary] = []
@@ -791,7 +367,7 @@ public func fetchIOService(_ name: String) -> [NSDictionary]? {
     return list.isEmpty ? nil : list
 }
 
-public func getIOProperties(_ entry: io_registry_entry_t) -> NSDictionary? {
+public nonisolated func getIOProperties(_ entry: io_registry_entry_t) -> NSDictionary? {
     var properties: Unmanaged<CFMutableDictionary>? = nil
     
     if IORegistryEntryCreateCFProperties(entry, &properties, kCFAllocatorDefault, 0) != kIOReturnSuccess {
@@ -805,7 +381,7 @@ public func getIOProperties(_ entry: io_registry_entry_t) -> NSDictionary? {
     return properties?.takeUnretainedValue()
 }
 
-internal func getIOName(_ entry: io_registry_entry_t) -> String? {
+internal nonisolated func getIOName(_ entry: io_registry_entry_t) -> String? {
     let pointer = UnsafeMutablePointer<io_name_t>.allocate(capacity: 1)
     defer { pointer.deallocate() }
     
@@ -818,7 +394,7 @@ internal func getIOName(_ entry: io_registry_entry_t) -> String? {
     return String(cString: UnsafeRawPointer(pointer).assumingMemoryBound(to: CChar.self))
 }
 
-internal func convertCFDataToArr(_ data: CFData, _ isM4OrLater: Bool = false) -> [Int32] {
+internal nonisolated func convertCFDataToArr(_ data: CFData, _ isM4OrLater: Bool = false) -> [Int32] {
     let length = CFDataGetLength(data)
     var bytes = [UInt8](repeating: 0, count: length)
     CFDataGetBytes(data, CFRange(location: 0, length: length), &bytes)
@@ -875,7 +451,7 @@ public class ColorView: NSView {
     }
 }
 
-public func localizedString(_ key: String, _ params: String..., comment: String = "") -> String {
+public nonisolated func localizedString(_ key: String, _ params: String..., comment: String = "") -> String {
     var string = NSLocalizedString(key, comment: comment)
     if !params.isEmpty {
         for (index, param) in params.enumerated() {
@@ -885,10 +461,11 @@ public func localizedString(_ key: String, _ params: String..., comment: String 
     return string
 }
 
-public extension UnitTemperature {
+nonisolated public extension UnitTemperature {
     private static let systemLock = NSLock()
-    private static var systemCache: UnitTemperature? = nil
-    private static let localeObserver: NSObjectProtocol = NotificationCenter.default.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { _ in
+    // Guarded by systemLock.
+    nonisolated(unsafe) private static var systemCache: UnitTemperature? = nil
+    nonisolated(unsafe) private static let localeObserver: NSObjectProtocol = NotificationCenter.default.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { _ in
         UnitTemperature.systemLock.lock()
         UnitTemperature.systemCache = nil
         UnitTemperature.systemLock.unlock()
@@ -909,25 +486,23 @@ public extension UnitTemperature {
     }
     
     static var current: UnitTemperature {
-        let stringUnit: String = Store.shared.string(key: "temperature_units", defaultValue: "system")
-        var unit = UnitTemperature.system
-        if stringUnit != "system" {
-            if let value = TemperatureUnits.first(where: { $0.key == stringUnit }), let temperatureUnit = value.additional as? UnitTemperature {
-                unit = temperatureUnit
-            }
+        // Keys match the TemperatureUnits options in the settings UI.
+        switch Store.shared.string(key: "temperature_units", defaultValue: "system") {
+        case "celsius": return .celsius
+        case "fahrenheit": return .fahrenheit
+        default: return .system
         }
-        return unit
     }
 }
 
-public func temperature(_ value: Double, defaultUnit: UnitTemperature = UnitTemperature.celsius, fractionDigits: Int = 0) -> String {
+public nonisolated func temperature(_ value: Double, defaultUnit: UnitTemperature = UnitTemperature.celsius, fractionDigits: Int = 0) -> String {
     var measurement = Measurement(value: value, unit: defaultUnit)
     measurement.convert(to: UnitTemperature.current)
     
     return FormatterCache.shared.temperature(measurement, fractionDigits: fractionDigits)
 }
 
-public func sysctlByName(_ name: String) -> Int64 {
+public nonisolated func sysctlByName(_ name: String) -> Int64 {
     var num: Int64 = 0
     var size = MemoryLayout<Int64>.size
     
@@ -981,114 +556,6 @@ internal class WidgetLabelView: NSView {
     }
 }
 
-public func process(path: String, arguments: [String]) -> String? {
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: path)
-    task.arguments = arguments
-    
-    let outputPipe = Pipe()
-    defer {
-        outputPipe.fileHandleForReading.closeFile()
-    }
-    task.standardOutput = outputPipe
-    
-    do {
-        try task.run()
-    } catch let error {
-        debug("system_profiler SPMemoryDataType: \(error.localizedDescription)")
-        return nil
-    }
-    
-    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-    let output = String(data: outputData, encoding: .utf8)
-    guard let output, !output.isEmpty else { return nil }
-    
-    return output
-}
-
-public func process(path: String, arguments: [String], environment: [String: String]? = nil, timeout: TimeInterval) -> String? {
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: path)
-    task.arguments = arguments
-    if let environment {
-        task.environment = environment
-    }
-    
-    let inputPipe = Pipe()
-    let outputPipe = Pipe()
-    let errorPipe = Pipe()
-    task.standardInput = inputPipe
-    task.standardOutput = outputPipe
-    task.standardError = errorPipe
-    
-    let exited = DispatchGroup()
-    exited.enter()
-    task.terminationHandler = { _ in exited.leave() }
-    
-    do {
-        try task.run()
-    } catch let err {
-        task.terminationHandler = nil
-        exited.leave()
-        debug("\(path): \(err.localizedDescription)")
-        return nil
-    }
-    
-    var outputData = Data()
-    let drained = DispatchGroup()
-    drained.enter()
-    DispatchQueue.global(qos: .utility).async {
-        outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        drained.leave()
-    }
-    drained.enter()
-    DispatchQueue.global(qos: .utility).async {
-        _ = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        drained.leave()
-    }
-    
-    var timedOut = false
-    if exited.wait(timeout: .now() + timeout) == .timedOut {
-        timedOut = true
-        task.terminate()
-        if exited.wait(timeout: .now() + 2) == .timedOut {
-            kill(task.processIdentifier, SIGKILL)
-            _ = exited.wait(timeout: .now() + 2)
-        }
-    }
-    
-    inputPipe.fileHandleForWriting.closeFile()
-    guard drained.wait(timeout: .now() + 2) == .success else {
-        error("\(path) did not exit within \(Int(timeout))s and could not be killed")
-        return nil
-    }
-    outputPipe.fileHandleForReading.closeFile()
-    errorPipe.fileHandleForReading.closeFile()
-    
-    if timedOut {
-        error("\(path) did not exit within \(Int(timeout))s, terminated")
-        return nil
-    }
-    
-    let output = String(data: outputData, encoding: .utf8)
-    guard let output, !output.isEmpty else { return nil }
-    
-    return output
-}
-
-public class SettingsContainerView: NSStackView {
-    public init() {
-        super.init(frame: NSRect.zero)
-        self.translatesAutoresizingMaskIntoConstraints = false
-        self.orientation = .vertical
-        self.spacing = Constants.Settings.margin
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-}
-
 public enum SMCHelperInstallState {
     case enabled
     case requiresApproval
@@ -1098,108 +565,111 @@ public enum SMCHelperInstallState {
 public class SMCHelper {
     public static let shared = SMCHelper()
     
-    private let id: String = "eu.exelban.Stats.SMC.Helper"
-    private let plistName: String = "eu.exelban.Stats.SMC.Helper.plist"
+    private let id: String = "net.breatheoften.macstats.SMC.Helper"
+    private let plistName: String = "net.breatheoften.macstats.SMC.Helper.plist"
     
+    // Only the installed copy talks to macOS about the helper's registration. macOS files the
+    // helper under the copy of the app that last did, and launchd starts it from inside that copy:
+    // a test or measurement copy, deleted after its run, left the helper unable to start for hours
+    // (Dec 2026). Every other copy just uses the helper the installed one registered.
+    public static let place = URL(fileURLWithPath: "/Applications/macmon.app")
+    public static var atPlace: Bool {
+        Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path == SMCHelper.place.path
+    }
+
+    // Installed and enabled; away from the place, whether the helper answers (at most 2 s).
     public var isInstalled: Bool {
-        if #available(macOS 13, *) {
-            return SMAppService.daemon(plistName: self.plistName).status == .enabled
-        }
-        return self.legacyIsInstalled
+        guard Self.atPlace else { return PrivilegedHelper.shared.version() != nil }
+        return SMAppService.daemon(plistName: self.plistName).status == .enabled
     }
     
     public var requiresApproval: Bool {
-        if #available(macOS 13, *) {
-            return SMAppService.daemon(plistName: self.plistName).status == .requiresApproval
-        }
-        return false
+        guard Self.atPlace else { return false }
+        return SMAppService.daemon(plistName: self.plistName).status == .requiresApproval
     }
     
     public func openLoginItems() {
-        if #available(macOS 13, *) {
-            SMAppService.openSystemSettingsLoginItems()
-        }
-    }
-    
-    private var legacyIsInstalled: Bool {
-        syncShell("ls /Library/PrivilegedHelperTools/").contains(self.id)
+        SMAppService.openSystemSettingsLoginItems()
     }
     
     private var connection: NSXPCConnection? = nil
-    
-    public func setFanSpeed(_ id: Int, speed: Int) {
-        guard let helper = self.helper(nil) else { return }
-        helper.setFanSpeed(id: id, value: speed) { result in
-            if let result, !result.isEmpty {
-                NSLog("set fan speed: \(result)")
-            }
-        }
-    }
-    
-    public func setFanMode(_ id: Int, mode: Int) {
-        guard let helper = self.helper(nil) else { return }
-        helper.setFanMode(id: id, mode: mode) { result in
-            if let result, !result.isEmpty {
-                NSLog("set fan mode: \(result)")
-            }
-        }
-    }
-    
-    public func resetFanControl() {
-        guard let helper = self.helper(nil) else { return }
-        helper.resetFanControl { _ in }
-    }
     
     public func isActive() -> Bool {
         return self.connection != nil
     }
     
-    public func checkForUpdate() {
-        if #available(macOS 13, *) {
-            self.cleanupLegacyInstall()
-            let status = SMAppService.daemon(plistName: self.plistName).status
-            guard status == .enabled else {
-                print("SMC helper update check skipped: service status \(status.rawValue) for \(Bundle.main.bundleURL.path)")
-                return
-            }
-        }
-        
-        let helperURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LaunchServices/eu.exelban.Stats.SMC.Helper")
-        guard let helperBundleInfo = CFBundleCopyInfoDictionaryForURL(helperURL as CFURL) as? [String: Any],
-              let helperVersion = helperBundleInfo["CFBundleShortVersionString"] as? String else {
-            print("SMC helper update check skipped: cannot read bundled helper version at \(helperURL.path)")
+    // The app assumes the helper is installed: call at launch. Registers it if needed and reports
+    // whether it is running, waiting for the user's approval in Login Items, or failed.
+    public func ensureInstalled(completion: @escaping @MainActor (SMCHelperInstallState) -> Void = { _ in }) {
+        guard Self.atPlace else {
+            info("not the installed copy (\(Bundle.main.bundlePath)): leaving the helper's registration alone")
+            completion(.enabled)
             return
         }
-        guard let helper = self.helper(nil) else {
-            print("SMC helper update check skipped: helper proxy unavailable")
-            return
-        }
-        
-        helper.version { installedHelperVersion in
-            guard installedHelperVersion != helperVersion else { return }
-            print("new version of SMC helper is detected (\(installedHelperVersion) -> \(helperVersion)), going to update...")
-            self.reinstall()
-        }
-    }
-    
-    private func reinstall() {
-        let completion: (SMCHelperInstallState) -> Void = { state in
-            if case .enabled = state {
-                print("the new version of SMC helper was successfully installed")
-            } else {
-                print("error when installing a new version of the SMC helper")
+        switch SMAppService.daemon(plistName: self.plistName).status {
+        case .enabled:
+            // Enabled isn't the same as running: launchd may be unable to start it (a registration
+            // that moved). One that doesn't answer twice, 3 s apart, is registered again from here.
+            DispatchQueue.global(qos: .utility).async {
+                var running = PrivilegedHelper.shared.version()
+                if running == nil {
+                    Thread.sleep(forTimeInterval: 3)
+                    running = PrivilegedHelper.shared.version()
+                }
+                DispatchQueue.main.async { MainActor.assumeIsolated {
+                    if let running { SMCHelper.shared.restartIfOutdated(running) } else { SMCHelper.shared.reregister() }
+                } }
             }
-        }
-        
-        self.uninstall(silent: true) { success in
-            guard success else { return }
+            completion(.enabled)
+        case .requiresApproval:
+            completion(.requiresApproval)
+        default:
             self.install(completion: completion)
         }
     }
     
-    public func install(completion: @escaping (_ state: SMCHelperInstallState) -> Void) {
-        if #available(macOS 13, *) {
-            self.cleanupLegacyInstall()
+    // launchd runs the helper straight from this app bundle, so an app update already ships the new
+    // binary. If an older copy is still running, drop our connection so it exits when idle; the next
+    // request launches the bundled version.
+    private func restartIfOutdated(_ running: String) {
+        guard let bundled = Self.bundledVersion, running != bundled else { return }
+        print("helper \(running) is older than the bundled \(bundled); restarting it")
+        self.connection?.invalidate()
+        self.connection = nil
+    }
+
+    // The version of the helper inside this copy of the app.
+    public static var bundledVersion: String? {
+        let helperURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LaunchServices/net.breatheoften.macstats.SMC.Helper")
+        return (CFBundleCopyInfoDictionaryForURL(helperURL as CFURL) as? [String: Any])?["CFBundleShortVersionString"] as? String
+    }
+
+    // Unregisters and registers the helper again, from the installed copy. macOS finishes removing
+    // the old registration after unregister's reply (a register 50 ms later failed), so registering
+    // waits a second and tries up to five times, a second apart.
+    private func reregister() {
+        error("helper is enabled but doesn't answer; registering it again from \(Bundle.main.bundlePath)")
+        SMAppService.daemon(plistName: self.plistName).unregister { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated {
+                SMCHelper.shared.register(attempt: 1)
+            } }
+        }
+    }
+
+    private func register(attempt: Int) {
+        self.install { state in
+            guard state == .failed, attempt < 5 else {
+                info("helper registered again: \(state) (attempt \(attempt))")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated {
+                SMCHelper.shared.register(attempt: attempt + 1)
+            } }
+        }
+    }
+    
+    public func install(completion: @escaping @MainActor (_ state: SMCHelperInstallState) -> Void) {
+        do {
             let service = SMAppService.daemon(plistName: self.plistName)
             if service.status == .enabled {
                 completion(.enabled)
@@ -1240,65 +710,7 @@ public class SMCHelper {
             default:
                 completion(.failed)
             }
-            
-            return
         }
-        
-        self.installLegacy(completion: completion)
-    }
-    
-    @available(macOS 13, *)
-    private func cleanupLegacyInstall() {
-        guard self.legacyIsInstalled, let helper = self.helper(nil) else { return }
-        print("legacy SMC helper detected, removing it before registering the SMAppService daemon")
-        helper.uninstall()
-        self.connection?.invalidate()
-        self.connection = nil
-    }
-    
-    private func installLegacy(completion: @escaping (_ state: SMCHelperInstallState) -> Void) {
-        var authRef: AuthorizationRef?
-        var authStatus = AuthorizationCreate(nil, nil, [.preAuthorize], &authRef)
-        
-        guard authStatus == errAuthorizationSuccess else {
-            print("Unable to get a valid empty authorization reference to load Helper daemon")
-            completion(.failed)
-            return
-        }
-        
-        let authItem = kSMRightBlessPrivilegedHelper.withCString { authorizationString in
-            AuthorizationItem(name: authorizationString, valueLength: 0, value: nil, flags: 0)
-        }
-        
-        let pointer = UnsafeMutablePointer<AuthorizationItem>.allocate(capacity: 1)
-        pointer.initialize(to: authItem)
-        
-        defer {
-            pointer.deinitialize(count: 1)
-            pointer.deallocate()
-        }
-        
-        var authRights = AuthorizationRights(count: 1, items: pointer)
-        
-        let flags: AuthorizationFlags = [.interactionAllowed, .extendRights, .preAuthorize]
-        authStatus = AuthorizationCreate(&authRights, nil, flags, &authRef)
-        
-        guard authStatus == errAuthorizationSuccess else {
-            print("Unable to get a valid loading authorization reference to load Helper daemon")
-            completion(.failed)
-            return
-        }
-        
-        var error: Unmanaged<CFError>?
-        if SMJobBless(kSMDomainSystemLaunchd, "eu.exelban.Stats.SMC.Helper" as CFString, authRef, &error) == false {
-            let blessError = error!.takeRetainedValue() as Error
-            print("Error while installing the Helper: \(blessError.localizedDescription)")
-            completion(.failed)
-            return
-        }
-        
-        AuthorizationFree(authRef!, [])
-        completion(.enabled)
     }
     
     private func helperConnection() -> NSXPCConnection? {
@@ -1306,14 +718,11 @@ public class SMCHelper {
             return self.connection
         }
         
-        let connection = NSXPCConnection(machServiceName: "eu.exelban.Stats.SMC.Helper", options: .privileged)
+        let connection = NSXPCConnection(machServiceName: "net.breatheoften.macstats.SMC.Helper", options: .privileged)
         connection.exportedObject = self
         connection.remoteObjectInterface = NSXPCInterface(with: HelperProtocol.self)
         connection.invalidationHandler = { [weak self] in
-            self?.connection?.invalidationHandler = nil
-            OperationQueue.main.addOperation { [weak self] in
-                self?.connection = nil
-            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.connection = nil } }
         }
         
         self.connection = connection
@@ -1334,85 +743,26 @@ public class SMCHelper {
             completion?(false)
             return nil
         }
-        
-        service.setSMCPath(Bundle.main.path(forResource: "smc", ofType: nil)!)
-        
         return service
     }
     
-    private func restoreFanModes(completion: @escaping (Bool) -> Void) {
-        if !Thread.isMainThread {
-            DispatchQueue.main.async { self.restoreFanModes(completion: completion) }
-            return
-        }
-        guard let count = SMC.shared.getValue("FNum"), count > 0 else {
-            completion(true)
-            return
-        }
-        let ids = Array(0..<Int(count))
-        var pending = Set(ids)
-        var success = true
-        let finish: (Int, Bool) -> Void = { id, restored in
-            DispatchQueue.main.async {
-                // An XPC error and a late reply must count as only one result.
-                guard pending.remove(id) != nil else { return }
-                success = success && restored
-                if pending.isEmpty { completion(success) }
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-            guard !pending.isEmpty else { return }
-            pending.removeAll()
-            completion(false)
-        }
-        for id in ids {
-            guard let helper = self.helper({ connected in
-                if !connected { finish(id, false) }
-            }) else { continue }
-            helper.setFanMode(id: id, mode: FanMode.automatic.rawValue) { result in
-                finish(id, result != nil)
-            }
-        }
-    }
-    
-    public func uninstall(silent: Bool = false, completion: @escaping (Bool) -> Void = { _ in }) {
-        self.uninstall(confirmRemoval: { false }, silent: silent, completion: completion)
-    }
-    
-    public func uninstall(confirmRemoval: @escaping () -> Bool, silent: Bool = false, completion: @escaping (Bool) -> Void = { _ in }) {
-        self.restoreFanModes { restored in
-            guard restored || confirmRemoval() else {
-                print("failed to restore fan modes; SMC helper was not removed")
-                completion(false)
-                return
-            }
-            if #available(macOS 13, *) {
-                SMAppService.daemon(plistName: self.plistName).unregister { error in
-                    DispatchQueue.main.async {
-                        if let error {
-                            print("failed to unregister SMC helper daemon: \(error.localizedDescription)")
-                            completion(false)
-                            return
-                        }
-                        self.connection?.invalidate()
-                        self.connection = nil
-                        if !silent {
-                            NotificationCenter.default.post(name: .fanHelperState, object: nil, userInfo: ["state": false])
-                        }
-                        completion(true)
-                    }
+    public func uninstall(silent: Bool = false, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        guard Self.atPlace else { return completion(false) }
+        SMAppService.daemon(plistName: self.plistName).unregister { error in
+            let message = error?.localizedDescription
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                if let message {
+                    print("failed to unregister SMC helper daemon: \(message)")
+                    completion(false)
+                    return
                 }
-                return
-            }
-            guard let helper = self.helper(nil) else {
-                completion(false)
-                return
-            }
-            helper.uninstall()
-            if !silent {
-                NotificationCenter.default.post(name: .fanHelperState, object: nil, userInfo: ["state": false])
-            }
-            completion(true)
+                self.connection?.invalidate()
+                self.connection = nil
+                if !silent {
+                    NotificationCenter.default.post(name: .helperState, object: nil, userInfo: ["state": false])
+                }
+                completion(true)
+            } }
         }
     }
 }
@@ -1449,22 +799,6 @@ internal func grayscaleImage(_ image: NSImage) -> NSImage? {
     greyImage.addRepresentation(grayscale)
     
     return greyImage
-}
-
-public class ViewCopy: CALayer {
-    public init(_ view: NSView) {
-        super.init()
-        
-        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        
-        self.frame = view.frame
-        self.contents = bitmap.cgImage
-    }
-    
-    required init?(coder aDecoder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
 }
 
 public class EmptyView: NSStackView {
@@ -1554,8 +888,8 @@ public func iconFromSymbol(name: String, scale: IconScale) -> NSImage {
     return NSImage()
 }
 
-public func showAlert(_ message: String, _ information: String? = nil, _ style: NSAlert.Style = .informational) {
-    let show = {
+public nonisolated func showAlert(_ message: String, _ information: String? = nil, _ style: NSAlert.Style = .informational) {
+    @MainActor func show() {
         let alert = NSAlert()
         alert.messageText = message
         if let information = information {
@@ -1566,9 +900,9 @@ public func showAlert(_ message: String, _ information: String? = nil, _ style: 
         alert.runModal()
     }
     if Thread.isMainThread {
-        show()
+        MainActor.assumeIsolated { show() }
     } else {
-        DispatchQueue.main.async(execute: show)
+        DispatchQueue.main.async { MainActor.assumeIsolated { show() } }
     }
 }
 
@@ -1578,133 +912,6 @@ var isDarkMode: Bool {
         return true
     default:
         return false
-    }
-}
-
-public class PreferencesSection: NSStackView {
-    private let container: NSStackView = NSStackView()
-    private var subtitleField: NSTextField?
-    
-    public init(title: String = "", subtitle: String = "", id: String? = nil, _ components: [NSView] = []) {
-        super.init(frame: .zero)
-        
-        self.orientation = .vertical
-        self.setHuggingPriority(.required, for: .horizontal)
-        self.spacing = 0
-        if let id {
-            self.identifier = NSUserInterfaceItemIdentifier(id)
-        }
-        
-        if !title.isEmpty || !subtitle.isEmpty {
-            self.addHeader(title: title, subtitle: subtitle)
-        }
-        
-        self.container.orientation = .vertical
-        self.container.setHuggingPriority(.required, for: .horizontal)
-        self.container.wantsLayer = true
-        self.container.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.025).cgColor
-        self.container.layer?.cornerRadius = Constants.Settings.margin
-        self.container.edgeInsets = NSEdgeInsets(
-            top: Constants.Settings.margin/1.25,
-            left: Constants.Settings.margin,
-            bottom: Constants.Settings.margin/1.25,
-            right: Constants.Settings.margin
-        )
-        self.container.spacing = Constants.Settings.margin/1.25
-        self.addArrangedSubview(self.container)
-        
-        for item in components {
-            self.add(item)
-        }
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public override func updateLayer() {
-        self.container.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.025).cgColor
-    }
-    
-    private func addHeader(title: String, subtitle: String) {
-        let view = NSStackView()
-        view.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        
-        let space = NSView()
-        space.widthAnchor.constraint(equalToConstant: 4).isActive = true
-        
-        let firstField: NSTextField = TextView()
-        firstField.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        firstField.stringValue = title
-        
-        let secondField: NSTextField = TextView()
-        secondField.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        secondField.textColor = .placeholderTextColor
-        secondField.stringValue = subtitle
-        self.subtitleField = secondField
-        
-        view.addArrangedSubview(space)
-        view.addArrangedSubview(firstField)
-        view.addArrangedSubview(NSView())
-        view.addArrangedSubview(secondField)
-        
-        self.addArrangedSubview(view)
-    }
-    
-    public func setSubtitle(_ value: String) {
-        self.subtitleField?.stringValue = value
-    }
-    
-    public func add(_ view: NSView) {
-        if !self.container.subviews.isEmpty {
-            self.container.addArrangedSubview(PreferencesSeparator())
-        }
-        self.container.addArrangedSubview(view)
-    }
-    
-    public func delete(_ id: String) {
-        let views = self.container.subviews
-        views.enumerated().forEach { (i, v) in
-            guard v.identifier?.rawValue == id else { return }
-            if self.container.subviews.indices.contains(i-1) {
-                let prev = self.container.subviews[i-1]
-                if prev.identifier?.rawValue == "PreferencesSeparator" {
-                    prev.removeFromSuperview()
-                }
-            }
-            v.removeFromSuperview()
-        }
-    }
-    
-    public func contains(_ id: String) -> Bool {
-        self.container.subviews.contains(where: { $0.identifier?.rawValue == id })
-    }
-    
-    public func setRowVisibility(_ at: Int, newState: Bool) {
-        if at == 0 {
-            self.container.subviews[0].isHidden = !newState
-            if self.container.subviews.count > 1 {
-                self.container.subviews[1].isHidden = !newState
-            }
-            return
-        }
-        for i in self.container.subviews.indices where i/2 == at && Double(i).remainder(dividingBy: 2) == 0 {
-            self.container.subviews[i-1].isHidden = !newState
-            self.container.subviews[i].isHidden = !newState
-        }
-    }
-    public func setRowVisibility(_ id: String, newState: Bool) {
-        guard let at = self.container.subviews.firstIndex(where: { $0.identifier?.rawValue == id }) else { return }
-        self.setRowVisibility(at/2, newState: newState)
-    }
-    public func setRowVisibility(_ row: PreferencesRow, newState: Bool) {
-        guard let at = self.container.subviews.firstIndex(where: { $0 == row }) else { return }
-        self.setRowVisibility(at/2, newState: newState)
-    }
-    
-    public func findRow(_ id: String) -> PreferencesRow? {
-        let rows: [PreferencesRow] = self.container.subviews.filter({ $0 is PreferencesRow }).compactMap({ $0 as? PreferencesRow })
-        return rows.first(where: { $0.identifier?.rawValue == id })
     }
 }
 
@@ -1726,79 +933,6 @@ private class PreferencesSeparator: NSView {
     }
 }
 
-public class PreferencesRow: NSStackView {
-    private var helpCallback: (() -> Void)?
-    
-    public init(_ title: String? = nil, _ description: String? = nil, id: String? = nil, component: NSView, help: (() -> Void)? = nil) {
-        self.helpCallback = help
-        
-        super.init(frame: .zero)
-        
-        self.orientation = .horizontal
-        self.distribution = .fill
-        self.alignment = .centerY
-        self.edgeInsets = NSEdgeInsets(top: Constants.Settings.margin/2, left: 0, bottom: (Constants.Settings.margin/2) - 1, right: 0)
-        self.spacing = 0
-        if let id {
-            self.identifier = NSUserInterfaceItemIdentifier(id)
-        }
-        
-        self.addArrangedSubview(self.text(title, description))
-        if help != nil {
-            let helpBtn = NSButton()
-            helpBtn.bezelStyle = .helpButton
-            helpBtn.controlSize = .small
-            helpBtn.title = ""
-            helpBtn.action = #selector(self.help)
-            helpBtn.target = self
-            let space = NSView()
-            space.widthAnchor.constraint(equalToConstant: 5).isActive = true
-            self.addArrangedSubview(space)
-            self.addArrangedSubview(helpBtn)
-        }
-        self.addArrangedSubview(NSView())
-        self.addArrangedSubview(component)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func replaceComponent(with view: NSView) {
-        self.subviews.removeLast()
-        self.addArrangedSubview(view)
-    }
-    
-    fileprivate func text(_ title: String? = nil, _ description: String? = nil) -> NSView {
-        let view: NSStackView = NSStackView()
-        view.orientation = .vertical
-        view.spacing = 0
-        
-        if let title {
-            let field: NSTextField = TextView()
-            field.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-            field.stringValue = title
-            view.addArrangedSubview(field)
-        }
-        
-        if let description {
-            let field: NSTextField = TextView()
-            field.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-            field.textColor = .secondaryLabelColor
-            field.stringValue = description
-            view.addArrangedSubview(field)
-            view.addArrangedSubview(NSView())
-            view.alignment = .leading
-        }
-        
-        return view
-    }
-    
-    @objc private func help() {
-        self.helpCallback?()
-    }
-}
-
 public func restartApp(_ sender: Any, afterDelay seconds: TimeInterval = 0.5) -> Never {
     let task = Process()
     task.launchPath = "/bin/sh"
@@ -1806,170 +940,6 @@ public func restartApp(_ sender: Any, afterDelay seconds: TimeInterval = 0.5) ->
     task.launch()
     NSApp.terminate(sender)
     exit(0)
-}
-
-public class StepperInput: NSStackView, NSTextFieldDelegate, PreferencesSwitchWith_p {
-    private var callback: ((Int) -> Void)
-    private var unitCallback: ((KeyValue_p) -> Void)
-    
-    private let valueView: NSTextField = NSTextField()
-    private let stepperView: NSStepper = NSStepper()
-    private var symbolView: NSTextField? = nil
-    private var unitsView: NSPopUpButton? = nil
-    
-    private let range: NSRange?
-    private var units: [KeyValue_p]? = nil
-    
-    private var _isEnabled: Bool = true
-    public var isEnabled: Bool {
-        get { self._isEnabled }
-        set {
-            self.valueView.isEnabled = newValue
-            self.stepperView.isEnabled = newValue
-            self.symbolView?.isEnabled = newValue
-            self.unitsView?.isEnabled = newValue
-            self._isEnabled = newValue
-        }
-    }
-    
-    public init(
-        _ value: Int,
-        range: NSRange = NSRange(location: 1, length: 99),
-        unit: String = "%",
-        visibileUnit: Bool = true,
-        units: [KeyValue_p]? = nil,
-        callback: @escaping (Int) -> Void = {_ in },
-        unitCallback: @escaping (KeyValue_p) -> Void = {_ in }
-    ) {
-        self.range = range
-        self.callback = callback
-        self.unitCallback = unitCallback
-        
-        super.init(frame: .zero)
-        
-        self.orientation = .horizontal
-        self.spacing = 2
-        
-        self.valueView.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        self.valueView.textColor = .textColor
-        self.valueView.isEditable = true
-        self.valueView.isSelectable = true
-        self.valueView.usesSingleLineMode = true
-        self.valueView.maximumNumberOfLines = 1
-        self.valueView.focusRingType = .none
-        self.valueView.delegate = self
-        self.valueView.stringValue = "\(value)"
-        self.valueView.translatesAutoresizingMaskIntoConstraints = false
-        self.valueView.widthAnchor.constraint(greaterThanOrEqualToConstant: 35).isActive = true
-        
-        self.stepperView.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        self.stepperView.doubleValue = Double(value)/100
-        self.stepperView.minValue = Double(range.lowerBound)/100
-        self.stepperView.maxValue = Double(range.upperBound)/100
-        self.stepperView.increment = 0.01
-        self.stepperView.valueWraps = false
-        self.stepperView.target = self
-        self.stepperView.action = #selector(self.onStepperChange)
-        
-        self.addArrangedSubview(self.valueView)
-        self.addArrangedSubview(self.stepperView)
-        
-        if units == nil {
-            if unit == "%" {
-                self.widthAnchor.constraint(equalToConstant: 80).isActive = true
-            }
-            if visibileUnit {
-                let symbol: NSTextField = LabelField(unit)
-                symbol.textColor = .textColor
-                self.addArrangedSubview(symbol)
-                self.symbolView = symbol
-            }
-        } else if let units {
-            self.units = units
-            self.unitsView = self.selectView(
-                action: #selector(self.onUnitChange),
-                items: units,
-                selected: unit
-            )
-            self.addArrangedSubview(self.unitsView!)
-            self.widthAnchor.constraint(greaterThanOrEqualToConstant: 124).isActive = true
-            self.valueView.widthAnchor.constraint(equalToConstant: 50).isActive = true
-        }
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func controlTextDidChange(_ obj: Notification) {
-        guard let field = obj.object as? NSTextField else { return }
-        let filtered = field.stringValue.filter{"0123456789".contains($0)}
-        if filtered != field.stringValue {
-            field.stringValue = filtered
-        }
-        guard var v = Int(field.stringValue) else { return }
-        
-        if let range = self.range {
-            if v > range.upperBound {
-                field.stringValue = "\(range.upperBound)"
-                v = range.upperBound
-            } else if v < range.lowerBound {
-                field.stringValue = "\(range.lowerBound)"
-                v = range.lowerBound
-            }
-        }
-        
-        self.callback(v)
-    }
-    
-    @objc private func onStepperChange(_ sender: NSStepper) {
-        let value = Int((sender.doubleValue*100).rounded())
-        self.valueView.stringValue = "\(value)"
-        self.callback(value)
-    }
-    
-    @objc private func onUnitChange(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String, let units = self.units,
-              let value = units.first(where: { $0.key == key }) else { return }
-        self.unitCallback(value)
-    }
-}
-
-public protocol PreferencesSwitchWith_p: NSView {
-    var isEnabled: Bool { get set }
-}
-extension NSPopUpButton: PreferencesSwitchWith_p {}
-extension NSTextField: PreferencesSwitchWith_p {}
-public class PreferencesSwitch: NSStackView {
-    private let action: (_ sender: NSControl) -> Void
-    private let with: PreferencesSwitchWith_p
-    
-    public init(action: @escaping (_ sender: NSControl) -> Void, state: Bool, with: PreferencesSwitchWith_p) {
-        self.action = action
-        self.with = with
-        
-        super.init(frame: .zero)
-        
-        self.orientation = .horizontal
-        self.alignment = .centerY
-        self.spacing = Constants.Settings.margin
-        
-        let btn = self.switchView(action: #selector(self.callback), state: state)
-        with.isEnabled = state
-        
-        self.addArrangedSubview(NSView())
-        self.addArrangedSubview(btn)
-        self.addArrangedSubview(with)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    @objc func callback(_ sender: NSControl) {
-        self.action(sender)
-        self.with.isEnabled = controlState(sender)
-    }
 }
 
 public class HelpHUD: NSPanel {
@@ -2012,23 +982,9 @@ public class HelpHUD: NSPanel {
     }
 }
 
-public class VerticallyCenteredTextFieldCell: NSTextFieldCell {
-    public override func titleRect(forBounds rect: NSRect) -> NSRect {
-        var titleRect = super.titleRect(forBounds: rect)
-        let textSize = self.attributedStringValue.size()
-        let verticalOffset = (rect.size.height - textSize.height) / 2.0
-        titleRect.origin.y += verticalOffset
-        return titleRect
-    }
-    
-    public override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        let titleRect = self.titleRect(forBounds: cellFrame)
-        self.attributedStringValue.draw(in: titleRect)
-    }
-}
-
 public class CPUStressTest {
-    public var isRunning: Bool = false
+    private let running = RunFlag()
+    public var isRunning: Bool { self.running.isSet }
     
     private let type: coreType
     private var workers: [DispatchWorkItem] = []
@@ -2052,7 +1008,7 @@ public class CPUStressTest {
     
     public func start() {
         guard !self.isRunning else { return }
-        self.isRunning = true
+        self.running.set(true)
         
         let cpu = SystemKit.shared.device.info.cpu
         let count: Int
@@ -2064,9 +1020,10 @@ public class CPUStressTest {
         }
         self.workers.removeAll()
         
+        let running = self.running, qos = self.qos
         for _ in 0..<count {
-            let worker = DispatchWorkItem { [weak self] in
-                self?.test()
+            let worker = DispatchWorkItem {
+                CPUStressTest.test(qos: qos, running: running)
             }
             self.workers.append(worker)
             self.queue.async(execute: worker)
@@ -2074,15 +1031,15 @@ public class CPUStressTest {
     }
     
     public func stop() {
-        self.isRunning = false
+        self.running.set(false)
         self.workers.forEach { $0.cancel() }
         self.workers.removeAll()
     }
     
-    private func test() {
-        pthread_set_qos_class_self_np(self.qos, 0)
+    nonisolated private static func test(qos: qos_class_t, running: RunFlag) {
+        pthread_set_qos_class_self_np(qos, 0)
         var x: Double = 1.0
-        while self.isRunning {
+        while running.isSet {
             x = sin(x) + cos(x)
             if x > 100000 { x = 1.0 }
             OSMemoryBarrier()
@@ -2091,7 +1048,8 @@ public class CPUStressTest {
 }
 
 public class GPUStressTest {
-    public var isRunning = false
+    private let running = RunFlag()
+    public var isRunning: Bool { self.running.isSet }
     
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -2151,27 +1109,55 @@ public class GPUStressTest {
     
     public func start() {
         guard !self.isRunning else { return }
-        self.isRunning = true
         self.allocateMemory()
-        
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.test()
-        }
+        guard let a = self.bufferA, let b = self.bufferB, let c = self.bufferC else { return }
+        self.running.set(true)
+        // The worker keeps its own references to the buffers, so stop() can release ours safely.
+        let work = GPUStressWork(queue: self.commandQueue, pipeline: self.pipeline, buffers: (a, b, c), count: self.dataSize, running: self.running)
+        DispatchQueue.global(qos: .userInitiated).async { work.run() }
     }
     
     public func stop() {
-        self.isRunning = false
+        self.running.set(false)
         self.freeMemory()
     }
     
-    private func test() {
+
+}
+
+// A thread-safe on/off flag for background loops.
+nonisolated public final class RunFlag: Sendable {
+    private let value = Atomic<Bool>(false)
+    public init() {}
+    public var isSet: Bool { self.value.load(ordering: .acquiring) }
+    public func set(_ newValue: Bool) { self.value.store(newValue, ordering: .releasing) }
+}
+
+// The GPU stress loop. Metal command queues, pipeline states and buffers are safe to use from any
+// thread; this object is only used by the one worker it is handed to.
+nonisolated private final class GPUStressWork: @unchecked Sendable {
+    let commandQueue: MTLCommandQueue
+    let pipeline: MTLComputePipelineState
+    let buffers: (MTLBuffer, MTLBuffer, MTLBuffer)
+    let count: Int
+    let running: RunFlag
+    
+    init(queue: MTLCommandQueue, pipeline: MTLComputePipelineState, buffers: (MTLBuffer, MTLBuffer, MTLBuffer), count: Int, running: RunFlag) {
+        self.commandQueue = queue
+        self.pipeline = pipeline
+        self.buffers = buffers
+        self.count = count
+        self.running = running
+    }
+    
+    func run() {
         let threadGroupSize = MTLSize(width: 256, height: 1, depth: 1)
-        let gridSize = MTLSize(width: self.dataSize, height: 1, depth: 1)
+        let gridSize = MTLSize(width: self.count, height: 1, depth: 1)
         
-        while self.isRunning {
+        while self.running.isSet {
             guard let commandBuffer = self.commandQueue.makeCommandBuffer(),
                   let commandEncoder = commandBuffer.makeComputeCommandEncoder(),
-                  let bufferA = self.bufferA, let bufferB = self.bufferB, let bufferC = self.bufferC else {
+                  case let (bufferA, bufferB, bufferC) = self.buffers else {
                 break
             }
             
@@ -2188,13 +1174,22 @@ public class GPUStressTest {
     }
 }
 
-public final class SystemWidgetUpdates {
+// UserDefaults is documented as thread-safe but not marked Sendable in the SDK.
+nonisolated private struct SendableDefaults: @unchecked Sendable {
+    let value: UserDefaults
+    func bool(forKey key: String) -> Bool { self.value.bool(forKey: key) }
+    func data(forKey key: String) -> Data? { self.value.data(forKey: key) }
+    func set(_ data: Data, forKey key: String) { self.value.set(data, forKey: key) }
+}
+
+// Desktop-widget data publishing. All mutable state is confined to `queue`.
+nonisolated public final class SystemWidgetUpdates: @unchecked Sendable {
     public static let shared = SystemWidgetUpdates()
     
-    private let queue = DispatchQueue(label: "eu.exelban.Stats.SystemWidgetUpdates", qos: .utility)
+    private let queue = DispatchQueue(label: "net.breatheoften.macstats.SystemWidgetUpdates", qos: .utility)
     private let encoder = JSONEncoder()
     private let interval: TimeInterval
-    private var pending: [String: () -> [String]] = [:]
+    private var pending: [String: @Sendable () -> [String]] = [:]
     private var configuredKinds: Set<String> = []
     private var nextConfigurationCheck: TimeInterval = 0
     private var checkingConfigurations = false
@@ -2204,8 +1199,8 @@ public final class SystemWidgetUpdates {
         self.encoder.outputFormatting = .sortedKeys
     }
     
-    public func update<T: Encodable>(_ value: T, key: String, kinds: [String], defaults: UserDefaults?) {
-        guard let defaults else { return }
+    public func update<T: Encodable & Sendable>(_ value: T, key: String, kinds: [String], defaults: UserDefaults?) {
+        guard let defaults = defaults.map(SendableDefaults.init) else { return }
         self.queue.async {
             guard defaults.bool(forKey: "systemWidgetsUpdates_state") else { return }
             self.refreshConfigurations()
@@ -2227,8 +1222,8 @@ public final class SystemWidgetUpdates {
         }
     }
     
-    private func activeKinds(_ kinds: [String], defaults: UserDefaults) -> [String] {
-        kinds.filter { self.configuredKinds.contains($0) || SystemWidgetUpdates.isWidgetActive(defaults, [$0]) }
+    private func activeKinds(_ kinds: [String], defaults: SendableDefaults) -> [String] {
+        kinds.filter { self.configuredKinds.contains($0) || SystemWidgetUpdates.isWidgetActive(defaults.value, [$0]) }
     }
     
     private func refreshConfigurations() {
@@ -2270,360 +1265,3 @@ public final class SystemWidgetUpdates {
     }
 }
 
-public func countryFlag(_ code: String) -> String? {
-    let uppercased = code.uppercased()
-    guard uppercased.count == 2 else { return nil }
-    let scalars = uppercased.unicodeScalars.compactMap { UnicodeScalar(127397 + $0.value) }
-    return scalars.count == 2 ? String(String.UnicodeScalarView(scalars)) : nil
-}
-
-public class DotView: NSView {
-    private let size: CGFloat
-    
-    public init(color: NSColor, size: CGFloat = 8) {
-        self.size = size
-        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
-        
-        self.translatesAutoresizingMaskIntoConstraints = false
-        self.widthAnchor.constraint(equalToConstant: size).isActive = true
-        
-        let height = self.heightAnchor.constraint(equalToConstant: size)
-        height.priority = .defaultHigh
-        height.isActive = true
-        
-        self.wantsLayer = true
-        self.layer?.cornerRadius = size / 2
-        self.layer?.backgroundColor = color.cgColor
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func setColor(_ color: NSColor) {
-        self.layer?.backgroundColor = color.cgColor
-    }
-}
-
-public class LinkButton: NSButton {
-    private var url: URL
-    
-    public init(_ url: URL, size: CGFloat = 14) {
-        self.url = url
-        
-        super.init(frame: .zero)
-        self.target = self
-        self.action = #selector(self.openURL)
-        
-        self.image = NSImage(systemSymbolName: "arrow.up.right.square", accessibilityDescription: localizedString("Open in browser"))
-        self.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
-        self.imagePosition = .imageOnly
-        self.isBordered = false
-        self.bezelStyle = .accessoryBar
-        self.contentTintColor = .secondaryLabelColor
-        self.toolTip = url.absoluteString
-        self.translatesAutoresizingMaskIntoConstraints = false
-        
-        self.widthAnchor.constraint(equalToConstant: size).isActive = true
-        self.heightAnchor.constraint(equalToConstant: size).isActive = true
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    @objc private func openURL() {
-        (self.window as? PopupWindow)?.dismissIfUnlocked()
-        NSWorkspace.shared.open(self.url)
-    }
-    
-    public override func resetCursorRects() {
-        self.addCursorRect(self.bounds, cursor: .pointingHand)
-    }
-}
-
-public class ColorBlock: NSView {
-    public init(frame: CGRect? = nil, toolTip: String? = nil, color: NSColor? = nil) {
-        super.init(frame: frame != nil ? frame! : NSRect(x: 0, y: 0, width: 10, height: 10))
-        
-        self.wantsLayer = true
-        self.layer?.backgroundColor = (color != nil ? color! : NSColor.lightGray.withAlphaComponent(0.75)).cgColor
-        self.layer?.cornerRadius = 3
-        
-        if let toolTip {
-            self.toolTip = toolTip
-        }
-        
-        self.widthAnchor.constraint(equalToConstant: 10).isActive = true
-        self.heightAnchor.constraint(equalToConstant: 10).isActive = true
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func set(color: NSColor? = nil) {
-        let resolved = color ?? .lightGray.withAlphaComponent(0.75)
-        self.effectiveAppearance.performAsCurrentDrawingAppearance {
-            self.layer?.backgroundColor = resolved.cgColor
-        }
-    }
-    
-    public func set(toolTip: String? = nil) {
-        self.toolTip = toolTip
-    }
-}
-
-public class PopupButton: NSButton {
-    private var callback: (() -> Void)?
-    
-    public var currentState: Bool? = nil
-    
-    public init(toolTip: String? = nil, state: Bool? = nil, icon: String = "slider.horizontal.3", action: (() -> Void)? = nil) {
-        self.callback = action
-        self.currentState = state
-        
-        super.init(frame: NSRect(x: 0, y: 0, width: 20, height: 16))
-        
-        self.translatesAutoresizingMaskIntoConstraints = false
-        self.wantsLayer = true
-        self.layer?.cornerRadius = Constants.Popup.radius
-        self.contentTintColor = .lightGray
-        self.layer?.backgroundColor = NSColor.clear.cgColor
-        
-        self.bezelStyle = .regularSquare
-        self.isBordered = false
-        self.imageScaling = .scaleProportionallyDown
-        self.image = iconFromSymbol(name: icon, scale: .medium)
-        
-        self.action = #selector(self.click)
-        self.target = self
-        if let toolTip {
-            self.toolTip = toolTip
-        }
-        
-        self.updateAppearance()
-        
-        self.widthAnchor.constraint(equalToConstant: self.frame.width).isActive = true
-        self.heightAnchor.constraint(equalToConstant: self.frame.height).isActive = true
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    @objc private func click() {
-        self.callback?()
-        if self.currentState != nil {
-            self.currentState = !self.currentState!
-        }
-        self.updateAppearance()
-    }
-    
-    private func updateAppearance() {
-        guard let currentState else { return }
-        
-        if currentState {
-            self.contentTintColor = .white
-            self.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-        } else {
-            self.contentTintColor = .lightGray
-            self.layer?.backgroundColor = NSColor.clear.cgColor
-        }
-    }
-}
-
-public class SeparatorView: NSStackView {
-    public init(label: String, button: NSView? = nil) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 0, height: Constants.Popup.separatorHeight))
-        
-        self.orientation = .horizontal
-        self.alignment = .centerY
-        self.distribution = .fill
-        self.spacing = Constants.Popup.margins
-        self.translatesAutoresizingMaskIntoConstraints = false
-        
-        let labelView: NSTextField = NSTextField(labelWithString: "")
-        labelView.alignment = .center
-        labelView.isBezeled = false
-        labelView.isEditable = false
-        labelView.drawsBackground = false
-        labelView.attributedStringValue = NSAttributedString(string: label.uppercased(), attributes: [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
-            .foregroundColor: NSColor.tertiaryLabelColor,
-            .kern: 1.0
-        ])
-        labelView.setContentHuggingPriority(.required, for: .horizontal)
-        labelView.setContentCompressionResistancePriority(.required, for: .horizontal)
-        
-        let leftLine = self.line()
-        let rightLine = self.line()
-        
-        self.addArrangedSubview(leftLine)
-        self.addArrangedSubview(labelView)
-        self.addArrangedSubview(rightLine)
-        
-        if let button {
-            self.addArrangedSubview(button)
-        }
-        
-        NSLayoutConstraint.activate([
-            self.heightAnchor.constraint(equalToConstant: Constants.Popup.separatorHeight),
-            labelView.centerXAnchor.constraint(equalTo: self.centerXAnchor),
-            labelView.centerYAnchor.constraint(equalTo: self.centerYAnchor)
-        ])
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    private func line() -> NSView {
-        let view: NSView = NSView()
-        view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.separatorColor.cgColor
-        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        view.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        return view
-    }
-}
-
-public struct UserContext {
-    public static func isScreenLocked() -> Bool {
-        guard let dict = CGSessionCopyCurrentDictionary() as NSDictionary? else { return false }
-        return (dict["CGSSessionScreenIsLocked"] as? Bool) ?? false
-    }
-    
-    public static func secondsSinceLastInput() -> Double {
-        let types: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
-        return types.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? 0
-    }
-    
-    public static func busyReason() -> String? {
-        if self.isFocusEnabled() {
-            return "focus is enabled"
-        }
-        if self.isDisplaySleepPrevented() {
-            return "display sleep is prevented"
-        }
-        return nil
-    }
-    
-    private static func isDisplaySleepPrevented() -> Bool {
-        var raw: Unmanaged<CFDictionary>?
-        guard IOPMCopyAssertionsStatus(&raw) == kIOReturnSuccess,
-              let dict = raw?.takeRetainedValue() as? [String: Int] else { return false }
-        let types = [kIOPMAssertionTypePreventUserIdleDisplaySleep as String, kIOPMAssertionTypeNoDisplaySleep as String]
-        return types.contains { (dict[$0] ?? 0) > 0 }
-    }
-    
-    private static func isFocusEnabled() -> Bool {
-        let path = NSHomeDirectory() + "/Library/DoNotDisturb/DB/Assertions.json"
-        if let data = FileManager.default.contents(atPath: path) {
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let list = json["data"] as? [[String: Any]] else { return false }
-            return list.contains { entry in
-                guard let records = entry["storeAssertionRecords"] as? [[String: Any]] else { return false }
-                return !records.isEmpty
-            }
-        }
-        return CFPreferencesCopyAppValue("NSStatusItem Visible FocusModes" as CFString, "com.apple.controlcenter" as CFString) as? Bool ?? false
-    }
-}
-
-public class PopupDashboardDetailsRow: NSStackView {
-    public let valueView: NSTextField
-    
-    public init(icon: String? = nil, title: String? = nil, dafaultValue: String = "") {
-        self.valueView = NSTextField(labelWithString: dafaultValue)
-        super.init(frame: NSRect.zero)
-        
-        self.orientation = .horizontal
-        self.alignment = .centerY
-        self.spacing = Constants.Popup.margins
-        
-        if let icon, let symbol = NSImage(systemSymbolName: icon, accessibilityDescription: nil) {
-            let image = NSImageView(image: symbol)
-            image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-            image.contentTintColor = .secondaryLabelColor
-            image.widthAnchor.constraint(equalToConstant: 17).isActive = true
-            self.addArrangedSubview(image)
-        }
-        
-        let labels = NSStackView()
-        labels.orientation = .vertical
-        labels.alignment = .leading
-        labels.spacing = 0
-        
-        self.valueView.font = .systemFont(ofSize: 12, weight: .semibold)
-        labels.addArrangedSubview(self.valueView)
-        
-        if let title {
-            let label = NSTextField(labelWithString: title)
-            label.font = .systemFont(ofSize: 8)
-            label.textColor = .secondaryLabelColor
-            labels.addArrangedSubview(label)
-        }
-        
-        self.addArrangedSubview(labels)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-}
-
-public class PopupValuesBlocks: NSStackView {
-    public init() {
-        super.init(frame: .zero)
-        
-        self.orientation = .horizontal
-        self.alignment = .centerY
-        self.distribution = .fillEqually
-        self.spacing = Constants.Popup.spacing
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func addBlock(title: String, value: String = "", color: NSColor? = nil) -> NSTextField {
-        let block = NSStackView()
-        block.orientation = .vertical
-        block.alignment = .centerX
-        block.spacing = Constants.Popup.spacing
-        
-        let header = NSStackView()
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 4
-        header.setHuggingPriority(.required, for: .horizontal)
-        if let color {
-            header.addArrangedSubview(ColorBlock(color: color))
-        }
-        
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 10)
-        label.textColor = .secondaryLabelColor
-        label.lineBreakMode = .byTruncatingTail
-        label.toolTip = title
-        header.addArrangedSubview(label)
-        block.addArrangedSubview(header)
-        
-        let field = NSTextField(labelWithString: value)
-        field.font = .systemFont(ofSize: 16, weight: .semibold)
-        field.alignment = .center
-        field.lineBreakMode = .byTruncatingTail
-        field.setAccessibilityLabel(title)
-        block.addArrangedSubview(field)
-        let first = self.arrangedSubviews.first
-        self.addArrangedSubview(block)
-        if let first {
-            block.widthAnchor.constraint(equalTo: first.widthAnchor).isActive = true
-        }
-        
-        header.widthAnchor.constraint(lessThanOrEqualTo: block.widthAnchor).isActive = true
-        field.widthAnchor.constraint(equalTo: block.widthAnchor).isActive = true
-        return field
-    }
-}

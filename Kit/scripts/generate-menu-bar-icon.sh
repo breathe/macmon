@@ -11,7 +11,7 @@ if [[ ! -x "$ICON_TOOL" ]]; then
 fi
 
 # Icon Composer rewrites documents during export, so use a build copy.
-ditto "${SRCROOT}/Stats/Supporting Files/Stats.icon" "$ICON_COPY"
+ditto "${SRCROOT}/Stats/Supporting Files/macmon.icon" "$ICON_COPY"
 mkdir -p "$ICON_RESOURCES"
 
 plutil -replace fill -json '{"linear-gradient":["srgb:0.98039,0.98039,0.98039,1.00000","srgb:0.90980,0.90980,0.90980,1.00000"]}' "$ICON_COPY/icon.json"

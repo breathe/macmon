@@ -1,15 +1,5 @@
-//
-//  settings.swift
-//  Memory
-//
-//  Created by Serhiy Mytrovtsiy on 11/07/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import Kit
 
 var textWidgetHelp = """
@@ -44,15 +34,7 @@ You can use a combination of any of the variables.
 </ul>
 """
 
-internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
-    private var updateIntervalValue: Int = 1
-    private var updateTopIntervalValue: Int = 1
-    private var numberOfProcesses: Int = 8
-    private var splitValueState: Bool = false
-    private var notificationLevel: String = "Disabled"
-    private var textValue: String = "$mem.used/$mem.total ($pressure.value)"
-    private var combinedProcessesState: Bool = false
-    
+internal class Settings: SwiftUISettings {
     private let title: String
     
     public var callback: (() -> Void) = {}
@@ -64,125 +46,37 @@ internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
     
     public init(_ module: ModuleType) {
         self.title = module.stringValue
-        self.updateIntervalValue = Store.shared.int(key: "\(self.title)_updateInterval", defaultValue: self.updateIntervalValue)
-        self.updateTopIntervalValue = Store.shared.int(key: "\(self.title)_updateTopInterval", defaultValue: self.updateTopIntervalValue)
-        self.numberOfProcesses = Store.shared.int(key: "\(self.title)_processes", defaultValue: self.numberOfProcesses)
-        self.splitValueState = Store.shared.bool(key: "\(self.title)_splitValue", defaultValue: self.splitValueState)
-        self.notificationLevel = Store.shared.string(key: "\(self.title)_notificationLevel", defaultValue: self.notificationLevel)
-        self.textValue = Store.shared.string(key: "\(self.title)_textWidgetValue", defaultValue: self.textValue)
-        self.combinedProcessesState = Store.shared.bool(key: "\(self.title)_combinedProcesses", defaultValue: self.combinedProcessesState)
-        
-        super.init(frame: NSRect.zero)
-        
-        self.orientation = .vertical
-        self.distribution = .gravityAreas
-        self.spacing = Constants.Settings.margin
+        super.init()
     }
     
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
     
-    public func load(widgets: [widget_t]) {
-        self.subviews.forEach{ $0.removeFromSuperview() }
-        
-        self.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Update interval"), component: self.selectView(
-                action: #selector(self.changeUpdateInterval),
-                items: ReaderUpdateIntervals,
-                selected: "\(self.updateIntervalValue)"
-            )),
-            PreferencesRow(localizedString("Update interval for top processes"), component: self.selectView(
-                action: #selector(self.changeUpdateTopInterval),
-                items: ReaderUpdateIntervals,
-                selected: "\(self.updateTopIntervalValue)"
-            ))
-        ]))
-        
-        self.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Combined processes"), component: self.switchView(
-                action: #selector(self.toggleCombinedProcesses),
-                state: self.combinedProcessesState
-            )),
-            PreferencesRow(localizedString("Number of top processes"), component: self.selectView(
-                action: #selector(self.changeNumberOfProcesses),
-                items: NumbersOfProcesses.map{ KeyValue_t(key: "\($0)", value: "\($0)") },
-                selected: "\(self.numberOfProcesses)"
-            ))
-        ]))
-        
-        if widgets.contains(.barChart) {
-            self.addArrangedSubview(PreferencesSection([
-                PreferencesRow(localizedString("Split the value (App/Wired/Compressed)"), component: self.switchView(
-                    action: #selector(self.toggleSplitValue),
-                    state: self.splitValueState
-                ))
-            ]))
-        }
-        
-        if widgets.contains(where: { $0 == .text }) {
-            let textField = self.inputField(id: "text", value: self.textValue, placeholder: localizedString("This will be visible in the text widget"))
-            self.addArrangedSubview(PreferencesSection([
-                PreferencesRow(localizedString("Text widget value"), component: textField) { [weak self] in
-                    self?.textWidgetHelpPanel.show()
-                }
-            ]))
-        }
-    }
-    
-    private func inputField(id: String, value: String, placeholder: String) -> NSView {
-        let field: NSTextField = NSTextField()
-        field.identifier = NSUserInterfaceItemIdentifier(id)
-        field.widthAnchor.constraint(equalToConstant: 250).isActive = true
-        field.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        field.textColor = .textColor
-        field.isEditable = true
-        field.isSelectable = true
-        field.usesSingleLineMode = true
-        field.maximumNumberOfLines = 1
-        field.focusRingType = .none
-        field.stringValue = value
-        field.delegate = self
-        field.placeholderString = placeholder
-        return field
-    }
-    
-    @objc private func changeUpdateInterval(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String, let value = Int(key) else { return }
-        self.updateIntervalValue = value
-        Store.shared.set(key: "\(self.title)_updateInterval", value: value)
-        self.setInterval(value)
-    }
-    @objc private func changeUpdateTopInterval(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String, let value = Int(key) else { return }
-        self.updateTopIntervalValue = value
-        Store.shared.set(key: "\(self.title)_updateTopInterval", value: value)
-        self.setTopInterval(value)
-    }
-    @objc private func changeNumberOfProcesses(_ sender: NSMenuItem) {
-        if let value = Int(sender.title) {
-            self.numberOfProcesses = value
-            Store.shared.set(key: "\(self.title)_processes", value: value)
-            self.callbackWhenUpdateNumberOfProcesses()
-        }
-    }
-    @objc private func toggleSplitValue(_ sender: NSControl) {
-        self.splitValueState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_splitValue", value: self.splitValueState)
-        self.callback()
-    }
-    @objc private func toggleCombinedProcesses(_ sender: NSControl) {
-        self.combinedProcessesState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_combinedProcesses", value: self.combinedProcessesState)
-        self.callback()
-    }
-    
-    func controlTextDidChange(_ notification: Notification) {
-        if let field = notification.object as? NSTextField {
-            if field.identifier == NSUserInterfaceItemIdentifier("text") {
-                self.textValue = field.stringValue
-                Store.shared.set(key: "\(self.title)_textWidgetValue", value: self.textValue)
+    override func makeView(widgets: [widget_t]) -> AnyView {
+        AnyView(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsIntPicker("Update interval", key: "\(self.title)_updateInterval", defaultValue: 1,
+                                  options: .list(ReaderUpdateIntervals)) { [weak self] in self?.setInterval($0) }
+                SettingsIntPicker("Update interval for top processes", key: "\(self.title)_updateTopInterval", defaultValue: 1,
+                                  options: .list(ReaderUpdateIntervals)) { [weak self] in self?.setTopInterval($0) }
             }
-        }
+            SettingsSection {
+                SettingsToggle("Combined processes", key: "\(self.title)_combinedProcesses", defaultValue: false) { [weak self] in self?.callback() }
+                SettingsIntPicker("Number of top processes", key: "\(self.title)_processes", defaultValue: 8,
+                                  options: .numbers(NumbersOfProcesses)) { [weak self] _ in self?.callbackWhenUpdateNumberOfProcesses() }
+            }
+            if widgets.contains(.barChart) {
+                SettingsSection {
+                    SettingsToggle("Split the value (App/Wired/Compressed)", key: "\(self.title)_splitValue", defaultValue: false) { [weak self] in self?.callback() }
+                }
+            }
+            if widgets.contains(.text) {
+                SettingsSection {
+                    SettingsTextField("Text widget value", key: "\(self.title)_textWidgetValue", defaultValue: "$mem.used/$mem.total ($pressure.value)",
+                                      placeholder: "This will be visible in the text widget", help: self.textWidgetHelpPanel) { [weak self] in self?.callback() }
+                }
+            }
+        })
     }
 }

@@ -1,14 +1,3 @@
-//
-//  main.swift
-//  GPU
-//
-//  Created by Serhiy Mytrovtsiy on 17/08/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 
@@ -21,24 +10,38 @@ public enum GPU_types: GPU_type {
     case discrete = "d"
 }
 
-public struct GPU_Info: Codable {
+nonisolated public struct GPU_Info: Codable, Sendable {
     public let id: String
     public let type: GPU_type
     
     public let IOClass: String
-    public let model: String
+    public var model: String
+    public var cores: Int? = nil
     
     public var state: Bool = true
     
+    // Utilization (0...1) from the accelerator's PerformanceStatistics.
     public var utilization: Double? = nil
     public var renderUtilization: Double? = nil
     public var tilerUtilization: Double? = nil
-    public var aneUtilization: Double? = nil
+    
+    // Unified memory used by the GPU, in bytes; the limit is iogpu.wired_limit_mb (0 = system default).
+    public var memory: Double? = nil
+    public var memoryAllocated: Double? = nil
+    public var memoryLimit: Double? = nil
     
     public var fps: Double? = nil
     
-    public var memory: Double? = nil
-    public var memoryLimit: Double? = nil
+    // Apple silicon power and clocks, from IOReport. Each is nil when the channel is unavailable.
+    public var power: Double? = nil            // watts
+    public var frequency: Double? = nil        // MHz, average while the GPU is powered on
+    public var frequencyMax: Double? = nil     // MHz, highest P-state
+    public var activeResidency: Double? = nil  // 0...1, share of time the GPU was powered on
+    public var throttled: Double? = nil        // 0...1, share of time under thermal (CLTM) limits
+    public var powerTarget: String? = nil      // power-management target, e.g. "80-89%" of max GPU power
+    public var anePower: Double? = nil         // watts; nil when this Mac doesn't populate the ANE channel
+    
+    public var thermalState: Int? = nil        // ProcessInfo.ThermalState raw value
     
     init(id: String, type: GPU_type, IOClass: String, model: String, utilization: Double? = nil, render: Double? = nil, tiler: Double? = nil) {
         self.id = id
@@ -49,53 +52,13 @@ public struct GPU_Info: Codable {
         self.renderUtilization = render
         self.tilerUtilization = tiler
     }
-    
-    public func remote() -> String {
-        var id = self.id
-        if self.id.isEmpty {
-            id = "0"
-        }
-        return "\(id),1,\(self.utilization ?? 0),\(self.renderUtilization ?? 0),\(self.tilerUtilization ?? 0),,"
-    }
 }
 
-public class GPUs: Codable, RemoteType {
-    private var queue: DispatchQueue = DispatchQueue(label: "eu.exelban.Stats.GPU.SynchronizedArray")
-    
-    private var _list: [GPU_Info] = []
-    public var list: [GPU_Info] {
-        get { self.queue.sync { self._list } }
-        set { self.queue.sync { self._list = newValue } }
-    }
-    
-    enum CodingKeys: String, CodingKey {
-        case list
-    }
-    
-    required public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.list = try container.decode(Array<GPU_Info>.self, forKey: CodingKeys.list)
-    }
-    
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(self.list, forKey: .list)
-    }
-    
-    init() {}
+nonisolated public struct GPUs: Codable, Sendable {
+    public var list: [GPU_Info] = []
     
     internal func active() -> [GPU_Info] {
         return self.list.filter{ $0.state && $0.utilization != nil }.sorted{ $0.utilization ?? 0 > $1.utilization ?? 0 }
-    }
-    
-    public func remote() -> String? {
-        let list = self.list
-        var string = "\(list.count)"
-        for v in list {
-            string += ",\(v.remote())"
-        }
-        string += "$"
-        return string
     }
 }
 
@@ -108,6 +71,7 @@ public class GPU: Module {
     
     private var infoReader: InfoReader? = nil
     private var processReader: ProcessReader? = nil
+    private var neuralReader: NeuralEngineReader? = nil
     
     private var selectedGPU: String = ""
     
@@ -143,12 +107,13 @@ public class GPU: Module {
         self.infoReader = InfoReader(.GPU) { [weak self] value in
             self?.infoCallback(value)
         }
-        #if arch(arm64)
         self.processReader = ProcessReader(.GPU) { [weak self] value in
             self?.popupView.processCallback(value)
             self?.previewView.processCallback(value)
         }
-        #endif
+        self.neuralReader = NeuralEngineReader(.GPU) { [weak self] value in
+            self?.popupView.neuralCallback(value)
+        }
         self.selectedGPU = Store.shared.string(key: "\(self.config.name)_gpu", defaultValue: self.selectedGPU)
         
         self.settingsView.selectedGPUHandler = { [weak self] value in
@@ -165,18 +130,30 @@ public class GPU: Module {
             guard let self else { return }
             self.popupView.numberOfProcessesUpdated()
             self.previewView.numberOfProcessesUpdated()
-            DispatchQueue.global(qos: .background).async { [weak self] in
-                self?.processReader?.read()
-            }
+            let reader = self.processReader
+            DispatchQueue.global(qos: .utility).async { reader?.read() }
         }
         self.settingsView.setTopInterval = { [weak self] value in
             self?.processReader?.setInterval(value)
         }
         
-        self.setReaders([self.infoReader, self.processReader])
+        self.setReaders([self.infoReader, self.processReader, self.neuralReader])
     }
     
+    public override func viewsVisibilityChanged() {
+        self.updateDetailDemand()
+    }
+
+    // Power, clocks and frame rate come from an IOReport sample that costs about a percent of a
+    // core; take it only while something shows them (CLAUDE.md invariants 3 and 10).
+    private func updateDetailDemand() {
+        let textUsesDetails = self.menuBar.widgets.contains { $0.isActive && $0.item is TextWidget } &&
+            ["$power", "$frequency", "$fps", "$ane"].contains { self.textValue.contains($0) }
+        self.infoReader?.setDetailed(self.viewsVisible || textUsesDetails || self.systemWidgetsUpdatesState)
+    }
+
     private func infoCallback(_ raw: GPUs?) {
+        self.updateDetailDemand() // widgets and their text can change at any time
         guard let value = raw, !value.list.isEmpty, self.enabled else {
             self.summaryCallback(nil)
             return
@@ -222,7 +199,9 @@ public class GPU: Module {
                     case "$usage": replacement = "\(Int(utilization*100))%"
                     case "$render": replacement = "\(Int((selectedGPU.renderUtilization ?? 0)*100))%"
                     case "$tiler": replacement = "\(Int((selectedGPU.tilerUtilization ?? 0)*100))%"
-                    case "$ane": replacement = "\(Int((selectedGPU.aneUtilization ?? 0)*100))%"
+                    case "$ane": replacement = selectedGPU.anePower.map { String(format: "%.2f W", $0) } ?? "-"
+                    case "$power": replacement = selectedGPU.power.map { String(format: "%.1f W", $0) } ?? "-"
+                    case "$frequency": replacement = selectedGPU.frequency.map { "\(Int($0)) MHz" } ?? "-"
                     case "$memory": replacement = Units(bytes: Int64(selectedGPU.memory ?? 0)).getReadableMemory(style: .memory)
                     case "$fps": replacement = "\(Int((selectedGPU.fps ?? 0).rounded()))"
                     default: return

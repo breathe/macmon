@@ -1,14 +1,3 @@
-//
-//  widget.swift
-//  CPU
-//
-//  Created by Serhiy Mytrovtsiy on 01/07/2024
-//  Using Swift 5.0
-//  Running on macOS 14.5
-//
-//  Copyright © 2024 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import SwiftUI
 import WidgetKit
 import Charts
@@ -28,7 +17,7 @@ public struct CPU_entry: TimelineEntry {
 public struct Provider: TimelineProvider {
     public typealias Entry = CPU_entry
     
-    private let userDefaults: UserDefaults? = UserDefaults(suiteName: "\(Bundle.main.object(forInfoDictionaryKey: "TeamId") as! String).eu.exelban.Stats.widgets")
+    private let userDefaults: UserDefaults? = UserDefaults(suiteName: "\(Bundle.main.object(forInfoDictionaryKey: "TeamId") as! String).net.breatheoften.macstats.widgets")
     
     public var systemWidgetsUpdatesState: Bool {
         self.userDefaults?.bool(forKey: "systemWidgetsUpdates_state") ?? false
@@ -53,7 +42,6 @@ public struct Provider: TimelineProvider {
     }
 }
 
-@available(macOS 14.0, *)
 public struct CPUWidget: Widget {
     var systemColor: Color = Color(nsColor: NSColor.systemRed)
     var userColor: Color = Color(nsColor: NSColor.systemBlue)

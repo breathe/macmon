@@ -1,18 +1,7 @@
-//
-//  values.swift
-//  Sensors
-//
-//  Created by Serhiy Mytrovtsiy on 17/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Kit
 import Cocoa
 
-public enum SensorGroup: String, Codable {
+nonisolated public enum SensorGroup: String, Codable, Sendable {
     case CPU = "CPU"
     case GPU = "GPU"
     case system = "Systems"
@@ -21,33 +10,16 @@ public enum SensorGroup: String, Codable {
     case unknown = "Unknown"
 }
 
-public enum SensorType: String, Codable {
+nonisolated public enum SensorType: String, Codable, Sendable {
     case temperature = "Temperature"
     case voltage = "Voltage"
     case current = "Current"
     case power = "Power"
     case energy = "Energy"
     case fan = "Fans"
-    
-    var remoteCode: String {
-        switch self {
-        case .temperature:
-            return "t"
-        case .voltage:
-            return "v"
-        case .current:
-            return "c"
-        case .power:
-            return "p"
-        case .energy:
-            return "e"
-        case .fan:
-            return "f"
-        }
-    }
 }
 
-public protocol Sensor_p {
+nonisolated public protocol Sensor_p: Sendable {
     var key: String { get }
     var name: String { get }
     var value: Double { get set }
@@ -68,65 +40,30 @@ public protocol Sensor_p {
     var formattedPopupValue: String { get }
 }
 
-public class Sensors_List: Codable, RemoteType {
-    private var queue: DispatchQueue = DispatchQueue(label: "eu.exelban.Stats.Sensors.SynchronizedArray", attributes: .concurrent)
-    
-    private var list: [Sensor_p] = []
-    public var sensors: [Sensor_p] {
-        get {
-            self.queue.sync{ self.list }
-        }
-        set {
-            self.queue.async(flags: .barrier) {
-                self.list = newValue
-            }
-        }
-    }
-    
-    public func update(_ transform: ([Sensor_p]) -> [Sensor_p]) {
-        self.queue.sync(flags: .barrier) {
-            self.list = transform(self.list)
-        }
-    }
+// Every sensor the reader found, with its latest value.
+nonisolated public struct Sensors_List: Codable, Sendable {
+    public var sensors: [Sensor_p] = []
     
     private enum CodingKeys: String, CodingKey {
         case sensors
     }
     
-    public init() {}
+    public init(_ sensors: [Sensor_p] = []) {
+        self.sensors = sensors
+    }
     
     public func encode(to encoder: Encoder) throws {
-        let wrappers = self.sensors.map { Sensor_w($0) }
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(wrappers, forKey: .sensors)
+        try container.encode(self.sensors.map { Sensor_w($0) }, forKey: .sensors)
     }
     
-    required public init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let wrappers = try container.decode([Sensor_w].self, forKey: .sensors)
-        self.sensors = wrappers.map { $0.sensor }
-    }
-    
-    public func remote() -> String? {
-        let readings = self.sensors.filter { $0.group != .unknown && $0.value.isFinite }
-        var string = "\(readings.count)"
-        for sensor in readings {
-            let key = self.escapeRemoteField(sensor.key)
-            string += ",\(key),,\(sensor.type.remoteCode),\(sensor.value)"
-        }
-        string += "$"
-        return string
-    }
-    
-    private func escapeRemoteField(_ value: String) -> String {
-        guard value.utf8.contains(where: { $0 == 0x25 || $0 == 0x2C || $0 == 0x24 }) else { return value }
-        return value.replacingOccurrences(of: "%", with: "%25")
-            .replacingOccurrences(of: ",", with: "%2C")
-            .replacingOccurrences(of: "$", with: "%24")
+        self.sensors = try container.decode([Sensor_w].self, forKey: .sensors).map { $0.sensor }
     }
 }
 
-public struct Sensor_w: Codable {
+nonisolated public struct Sensor_w: Codable, Sendable {
     let sensor: Sensor_p
     
     private enum CodingKeys: String, CodingKey {
@@ -165,7 +102,7 @@ public struct Sensor_w: Codable {
     }
 }
 
-public struct Sensor: Sensor_p, Codable {
+nonisolated public struct Sensor: Sensor_p, Codable, Sendable {
     public var key: String
     public var name: String
     
@@ -285,14 +222,13 @@ public struct Sensor: Sensor_p, Codable {
     }
 }
 
-public struct Fan: Sensor_p, Codable {
+nonisolated public struct Fan: Sensor_p, Codable, Sendable {
     public let id: Int
     public var key: String
     public var name: String
     public var minSpeed: Double
     public var maxSpeed: Double
     public var value: Double
-    public var mode: FanMode
     
     public var percentage: Int {
         if self.value != 0 && self.maxSpeed != 0 && self.value != 1 && self.maxSpeed != 1 {
@@ -332,45 +268,12 @@ public struct Fan: Sensor_p, Codable {
     public var notificationThreshold: String {
         Store.shared.string(key: "sensor_\(self.key)_notification", defaultValue: "")
     }
-    
-    public var customSpeed: Int? {
-        get {
-            if !Store.shared.exist(key: "fan_\(self.id)_speed") {
-                return nil
-            }
-            return Store.shared.int(key: "fan_\(self.id)_speed", defaultValue: Int(self.minSpeed))
-        }
-        set {
-            if let value = newValue {
-                Store.shared.set(key: "fan_\(self.id)_speed", value: value)
-            } else {
-                Store.shared.remove("fan_\(self.id)_speed")
-            }
-        }
-    }
-    public var customMode: FanMode? {
-        get {
-            if !Store.shared.exist(key: "fan_\(self.id)_mode") {
-                return nil
-            }
-            let value = Store.shared.int(key: "fan_\(self.id)_mode", defaultValue: FanMode.automatic.rawValue)
-            return FanMode(rawValue: value)
-        }
-        set {
-            if let value = newValue {
-                Store.shared.set(key: "fan_\(self.id)_mode", value: value.rawValue)
-            } else {
-                Store.shared.remove("fan_\(self.id)_mode")
-            }
-        }
-    }
 }
 
 // List of keys: https://github.com/acidanthera/VirtualSMC/blob/master/Docs/SMCSensorKeys.txt
-internal let SensorsList: [Sensor] = [
+nonisolated internal let SensorsList: [Sensor] = [
     // Temperature
     Sensor(key: "TA%P", name: "Ambient %", group: .sensor, type: .temperature, platforms: Platform.all),
-    Sensor(key: "Th%H", name: "Heatpipe %", group: .sensor, type: .temperature, platforms: [.intel]),
     Sensor(key: "TZ%C", name: "Thermal zone %", group: .sensor, type: .temperature, platforms: Platform.all),
     
     Sensor(key: "TC0D", name: "CPU diode", group: .CPU, type: .temperature, platforms: Platform.all),
@@ -380,10 +283,6 @@ internal let SensorsList: [Sensor] = [
     Sensor(key: "TC0P", name: "CPU proximity", group: .CPU, type: .temperature, platforms: Platform.all),
     Sensor(key: "TCAD", name: "CPU package", group: .CPU, type: .temperature, platforms: Platform.all),
     
-    Sensor(key: "TCAC", name: "CPU A core die", group: .CPU, type: .temperature, platforms: [.intel], average: true),
-    Sensor(key: "TCBC", name: "CPU B core die", group: .CPU, type: .temperature, platforms: [.intel], average: true),
-    Sensor(key: "TCAH", name: "CPU A heatsink", group: .CPU, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TCBH", name: "CPU B heatsink", group: .CPU, type: .temperature, platforms: [.intel]),
     
     Sensor(key: "TC%c", name: "CPU core %", group: .CPU, type: .temperature, platforms: Platform.all, average: true),
     Sensor(key: "TC%C", name: "CPU Core %", group: .CPU, type: .temperature, platforms: Platform.all, average: true),
@@ -395,8 +294,6 @@ internal let SensorsList: [Sensor] = [
     Sensor(key: "TG0P", name: "GPU proximity", group: .GPU, type: .temperature, platforms: Platform.all),
     
     Sensor(key: "Tm0P", name: "Mainboard", group: .system, type: .temperature, platforms: Platform.all),
-    Sensor(key: "Tp0P", name: "Powerboard", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TB1T", name: "Battery", group: .system, type: .temperature, platforms: [.intel]),
     Sensor(key: "TW0P", name: "Airport", group: .system, type: .temperature, platforms: Platform.all),
     Sensor(key: "TL0P", name: "Display", group: .system, type: .temperature, platforms: Platform.all),
     Sensor(key: "TI%P", name: "Thunderbolt %", group: .system, type: .temperature, platforms: Platform.all),
@@ -411,14 +308,6 @@ internal let SensorsList: [Sensor] = [
     Sensor(key: "TN0H", name: "Northbridge heatsink", group: .system, type: .temperature, platforms: Platform.all),
     Sensor(key: "TN0P", name: "Northbridge proximity", group: .system, type: .temperature, platforms: Platform.all),
     
-    Sensor(key: "TMA1", name: "Memory riser A slot 1", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TMA2", name: "Memory riser A slot 2", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TMA3", name: "Memory riser A slot 3", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TMA4", name: "Memory riser A slot 4", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TMB1", name: "Memory riser B slot 1", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TMB2", name: "Memory riser B slot 2", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TMB3", name: "Memory riser B slot 3", group: .system, type: .temperature, platforms: [.intel]),
-    Sensor(key: "TMB4", name: "Memory riser B slot 4", group: .system, type: .temperature, platforms: [.intel]),
     
     // Apple Silicon
     Sensor(key: "Tp09", name: "CPU efficiency core 1", group: .CPU, type: .temperature, platforms: Platform.m1Gen, average: true),
@@ -637,10 +526,6 @@ internal let SensorsList: [Sensor] = [
     
     // Power
     Sensor(key: "PC0C", name: "CPU Core", group: .CPU, type: .power, platforms: Platform.all),
-    Sensor(key: "PCAB", name: "CPU A core power (PCAB)", group: .CPU, type: .power, platforms: [.intel]),
-    Sensor(key: "PCAC", name: "CPU A core power (PCAC)", group: .CPU, type: .power, platforms: [.intel]),
-    Sensor(key: "PCBB", name: "CPU B core power (PCBB)", group: .CPU, type: .power, platforms: [.intel]),
-    Sensor(key: "PCBC", name: "CPU B core power (PCBC)", group: .CPU, type: .power, platforms: [.intel]),
     Sensor(key: "PCAM", name: "CPU Core (IMON)", group: .CPU, type: .power, platforms: Platform.all),
     Sensor(key: "PCPC", name: "CPU Package", group: .CPU, type: .power, platforms: Platform.all),
     Sensor(key: "PCTR", name: "CPU Total", group: .CPU, type: .power, platforms: Platform.all),
@@ -662,7 +547,6 @@ internal let SensorsList: [Sensor] = [
     Sensor(key: "PDTR", name: "DC In", group: .sensor, type: .power, platforms: Platform.all),
     Sensor(key: "PMTR", name: "Memory Total", group: .sensor, type: .power, platforms: Platform.all),
     Sensor(key: "PSTR", name: "System Total", group: .sensor, type: .power, platforms: Platform.all),
-    Sensor(key: "PN0C", name: "Northbridge", group: .system, type: .power, platforms: [.intel]),
     
     Sensor(key: "PU1R", name: "Thunderbolt Left", group: .sensor, type: .power, platforms: Platform.all),
     Sensor(key: "PU2R", name: "Thunderbolt Right", group: .sensor, type: .power, platforms: Platform.all),
@@ -672,7 +556,7 @@ internal let SensorsList: [Sensor] = [
     Sensor(key: "PBLR", name: "Display Backlight", group: .sensor, type: .power, platforms: Platform.m6Gen)
 ]
 
-internal let HIDSensorsList: [Sensor] = [
+nonisolated internal let HIDSensorsList: [Sensor] = [
     Sensor(key: "pACC MTR Temp Sensor%", name: "CPU performance core %", group: .CPU, type: .temperature, platforms: Platform.all),
     Sensor(key: "eACC MTR Temp Sensor%", name: "CPU efficiency core %", group: .CPU, type: .temperature, platforms: Platform.all),
     

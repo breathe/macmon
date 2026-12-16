@@ -1,71 +1,66 @@
-//
-//  portal.swift
-//  Sensors
-//
-//  Created by Serhiy Mytrovtsiy on 14/01/2024
-//  Using Swift 5.0
-//  Running on macOS 14.3
-//
-//  Copyright © 2024 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import AppKit
+import SwiftUI
 import Kit
 
-public class Portal: PortalWrapper {
-    private var container: ScrollableStackView = ScrollableStackView()
-    
-    private var list: [String: NSView] = [:]
-    
-    private var unknownSensorsState: Bool {
-        Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
+@Observable
+final class SensorsPortalModel {
+    var sensors: [Sensor_p] = []
+    var keys: [String] = []
+
+    // The sensors the popup shows (same choice), in reader order.
+    func setup(_ values: [Sensor_p]) {
+        let unknown = Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
+        self.keys = values.filter { $0.popupState && (unknown || $0.group != .unknown) }.map(\.key)
+        self.update(values)
     }
-    private var fanValueState: FanValue {
+
+    func update(_ values: [Sensor_p]) {
+        let byKey = Dictionary(values.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        self.sensors = self.keys.compactMap { byKey[$0] }
+    }
+}
+
+// Dashboard tile: a scrolling list of the sensors the popup shows.
+public class Portal: SwiftUIPortal {
+    private let model = SensorsPortalModel()
+
+    public override func makeView() -> AnyView {
+        AnyView(SensorsPortalView(model: self.model))
+    }
+
+    public func setup(_ values: [Sensor_p]? = nil) {
+        guard let values else { return }
+        self.model.setup(values)
+    }
+
+    public func usageCallback(_ values: [Sensor_p]) {
+        guard self.window?.isVisible ?? false else { return }
+        self.model.update(values)
+    }
+}
+
+struct SensorsPortalView: View {
+    let model: SensorsPortalModel
+
+    private var fanValue: FanValue {
         FanValue(rawValue: Store.shared.string(key: "Sensors_popup_fanValue", defaultValue: FanValue.percentage.rawValue)) ?? .percentage
     }
-    
-    public override func load() {
-        self.container.stackView.spacing = 0
-        self.body.addArrangedSubview(self.container)
-    }
-    
-    public func setup(_ values: [Sensor_p]? = nil) {
-        guard var list = values else { return }
-        list = list.filter{ $0.popupState }
-        if !self.unknownSensorsState {
-            list = list.filter({ $0.group != .unknown })
-        }
-        
-        if !self.list.isEmpty {
-            self.container.stackView.subviews.forEach({ $0.removeFromSuperview() })
-            self.list = [:]
-        }
-        
-        let width: CGFloat = Constants.Popup.width - self.body.edgeInsets.left - self.body.edgeInsets.right
-        list.forEach { s in
-            let v = ValueSensorView(s, width: width, callback: {})
-            v.update(self.formattedValue(s))
-            self.container.stackView.addArrangedSubview(v)
-            v.widthAnchor.constraint(equalTo: self.container.stackView.widthAnchor).isActive = true
-            self.list[s.key] = v
-        }
-    }
-    
-    public func usageCallback(_ values: [Sensor_p]) {
-        DispatchQueue.main.async(execute: {
-            if self.window?.isVisible ?? false {
-                values.forEach { (s: Sensor_p) in
-                    if let v = self.list[s.key] as? ValueSensorView {
-                        v.update(self.formattedValue(s))
-                    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 3) {
+                ForEach(self.model.sensors, id: \.key) { sensor in
+                    PopupDetailRow(localizedString(sensor.name), self.value(sensor))
+                        .help(sensor.key)
                 }
             }
-        })
+        }
+        .scrollIndicators(.never)
     }
-    
-    private func formattedValue(_ sensor: Sensor_p) -> String {
-        if let fan = sensor as? Fan {
-            return self.fanValueState == .percentage ? "\(fan.percentage)%" : fan.formattedValue
+
+    private func value(_ sensor: Sensor_p) -> String {
+        if let fan = sensor as? Fan, self.fanValue == .percentage {
+            return "\(fan.percentage)%"
         }
         return sensor.formattedPopupValue
     }

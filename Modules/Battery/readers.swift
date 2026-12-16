@@ -1,24 +1,20 @@
-//
-//  readers.swift
-//  Battery
-//
-//  Created by Serhiy Mytrovtsiy on 06/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
+import IOKit.ps
+import Synchronization
+import notify
 
-internal class UsageReader: Reader<Battery_Usage> {
-    private var service: io_connect_t = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-    
-    private var source: CFRunLoopSource?
-    private var loop: CFRunLoop?
-    
-    private var usage: Battery_Usage = Battery_Usage()
+// Battery and power adapter state from IOKit power sources and the AppleSmartBattery registry
+// entry. Reads on the shared timer and whenever macOS posts a power-source change.
+nonisolated internal final class UsageReader: Reader<Battery_Usage>, @unchecked Sendable {
+    // @unchecked Sendable: mutable state is in `state`; `service` is set once.
+    private struct State {
+        var usage = Battery_Usage()
+        var notifyToken: Int32?
+    }
+    private let state = Mutex(State())
+    private let service: io_service_t = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+    private let queue = DispatchQueue(label: "net.breatheoften.macstats.Battery.UsageReader")
     private let readLock = NSLock()
     
     public override func setup() {
@@ -26,54 +22,40 @@ internal class UsageReader: Reader<Battery_Usage> {
     }
     
     deinit {
-        if let source = self.source {
-            CFRunLoopSourceInvalidate(source)
+        if let token = self.state.withLock({ $0.notifyToken }) {
+            notify_cancel(token)
         }
         if self.service != 0 {
             IOObjectRelease(self.service)
-            self.service = 0
         }
     }
     
     public override func start() {
         super.start()
-        guard self.source == nil else { return }
-        
-        let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-        
-        guard let source = IOPSNotificationCreateRunLoopSource({ (context) in
-            guard let ctx = context else {
-                return
+        self.state.withLock { state in
+            guard state.notifyToken == nil else { return }
+            var token: Int32 = 0
+            let status = notify_register_dispatch(kIOPSNotifyPowerSource, &token, self.queue) { [weak self] _ in
+                guard let self, self.active else { return }
+                self.read()
             }
-            
-            let watcher = Unmanaged<UsageReader>.fromOpaque(ctx).takeUnretainedValue()
-            if watcher.active {
-                watcher.read()
-            }
-        }, context)?.takeRetainedValue() else {
-            return
+            if status == NOTIFY_STATUS_OK { state.notifyToken = token }
         }
-        
-        self.source = source
-        self.loop = RunLoop.current.getCFRunLoop()
-        CFRunLoopAddSource(self.loop, source, .defaultMode)
     }
     
     public override func stop() {
         super.stop()
-        guard let runLoop = self.loop, let source = self.source else {
-            return
+        let token = self.state.withLock { state in
+            defer { state.notifyToken = nil }
+            return state.notifyToken
         }
-        
-        CFRunLoopRemoveSource(runLoop, source, .defaultMode)
-        CFRunLoopSourceInvalidate(source)
-        self.source = nil
-        self.loop = nil
+        if let token { notify_cancel(token) }
     }
     
     public override func read() {
         self.readLock.lock()
         defer { self.readLock.unlock() }
+        var usage = self.state.withLock { $0.usage }
         
         let psInfo = IOPSCopyPowerSourcesInfo().takeRetainedValue()
         let psList = IOPSCopyPowerSourcesList(psInfo).takeRetainedValue() as [CFTypeRef]
@@ -87,10 +69,10 @@ internal class UsageReader: Reader<Battery_Usage> {
             return
         }
         
-        self.usage.ups = nil
+        usage.ups = nil
         if let ups = descriptions.first(where: { $0[kIOPSTypeKey] as? String == kIOPSUPSType }) {
             let state = ups[kIOPSPowerSourceStateKey] as? String ?? "AC Power"
-            self.usage.ups = UPS_Usage(
+            usage.ups = UPS_Usage(
                 name: ups[kIOPSNameKey] as? String ?? "",
                 powerSource: state,
                 isBatteryPowered: state == "UPS Power",
@@ -104,53 +86,50 @@ internal class UsageReader: Reader<Battery_Usage> {
         let isCharging = self.getBoolValue("IsCharging" as CFString)
         let level = list[kIOPSCurrentCapacityKey] as? Int
         
-        self.usage.powerSource = powerSource ?? "AC Power"
-        self.usage.isBatteryPowered = self.usage.powerSource == "Battery Power"
-        self.usage.isCharged = list[kIOPSIsChargedKey] as? Bool ?? false
-        self.usage.isCharging = isCharging ?? false
-        self.usage.optimizedChargingEngaged = list["Optimized Battery Charging Engaged"] as? Int == 1
-        self.usage.level = Double(level ?? 0) / 100
+        usage.powerSource = powerSource ?? "AC Power"
+        usage.isBatteryPowered = usage.powerSource == "Battery Power"
+        usage.isCharged = list[kIOPSIsChargedKey] as? Bool ?? false
+        usage.isCharging = isCharging ?? false
+        usage.optimizedChargingEngaged = list["Optimized Battery Charging Engaged"] as? Int == 1
+        usage.level = Double(level ?? 0) / 100
         
-        self.usage.timeToEmpty = list[kIOPSTimeToEmptyKey] as? Int ?? 0
-        self.usage.timeToCharge = list[kIOPSTimeToFullChargeKey] as? Int ?? 0
+        usage.timeToEmpty = list[kIOPSTimeToEmptyKey] as? Int ?? 0
+        usage.timeToCharge = list[kIOPSTimeToFullChargeKey] as? Int ?? 0
         
-        if self.usage.powerSource == "AC Power" {
-            self.usage.timeOnACPower = Date()
+        if usage.powerSource == "AC Power" {
+            usage.timeOnACPower = Date()
         }
         
         let cycles = self.getIntValue("CycleCount" as CFString)
-        self.usage.cycles = cycles ?? 0
+        usage.cycles = cycles ?? 0
         
         let batteryData = self.getDictValue("BatteryData" as CFString)
         
-        self.usage.currentCapacity = self.getIntValue("AppleRawCurrentCapacity" as CFString) ?? batteryData?["RemainingCapacity"] as? Int ?? 0
-        self.usage.designedCapacity = self.getIntValue("DesignCapacity" as CFString) ?? batteryData?["DesignCapacity"] as? Int ?? 1
-        if self.usage.designedCapacity == 0 {
-            self.usage.designedCapacity = 1
+        usage.currentCapacity = self.getIntValue("AppleRawCurrentCapacity" as CFString) ?? batteryData?["RemainingCapacity"] as? Int ?? 0
+        usage.designedCapacity = self.getIntValue("DesignCapacity" as CFString) ?? batteryData?["DesignCapacity"] as? Int ?? 1
+        if usage.designedCapacity == 0 {
+            usage.designedCapacity = 1
         }
-        self.usage.maxCapacity = self.getIntValue((isARM ? "AppleRawMaxCapacity" : "MaxCapacity") as CFString)
+        usage.maxCapacity = self.getIntValue("AppleRawMaxCapacity" as CFString)
             ?? self.getIntValue("NominalChargeCapacity" as CFString)
             ?? batteryData?["NominalChargeCapacity"] as? Int
             ?? batteryData?["FullChargeCapacity"] as? Int
             ?? 1
-        if self.usage.maxCapacity == 0 {
-            self.usage.maxCapacity = 1
+        if usage.maxCapacity == 0 {
+            usage.maxCapacity = 1
         }
-        if !isARM {
-            self.usage.state = list[kIOPSBatteryHealthKey] as? String
+        usage.health = Int((Double(100 * usage.maxCapacity) / Double(usage.designedCapacity)).rounded(.toNearestOrEven))
+        if usage.health > 100 {
+            usage.health = 100
         }
-        self.usage.health = Int((Double(100 * self.usage.maxCapacity) / Double(self.usage.designedCapacity)).rounded(.toNearestOrEven))
-        if self.usage.health > 100 {
-            self.usage.health = 100
-        }
-        self.usage.available = list[kIOPSTypeKey] as? String == kIOPSInternalBatteryType &&
+        usage.available = list[kIOPSTypeKey] as? String == kIOPSInternalBatteryType &&
             (0...100).contains(level ?? -1) &&
             (powerSource == "AC Power" || powerSource == "Battery Power") &&
             isCharging != nil && (cycles ?? -1) >= 0
             
-        self.usage.current = self.getIntValue("Amperage" as CFString) ?? 0
-        self.usage.voltage = self.getVoltage() ?? 0
-        self.usage.temperature = self.getTemperature()
+        usage.current = self.getIntValue("Amperage" as CFString) ?? 0
+        usage.voltage = self.getVoltage() ?? 0
+        usage.temperature = self.getTemperature()
         
         var ACwatts: Int = 0
         if let ACDetails = IOPSCopyExternalPowerAdapterDetails() {
@@ -159,31 +138,32 @@ internal class UsageReader: Reader<Battery_Usage> {
                 ACwatts = watts
             }
         }
-        self.usage.ACwatts = ACwatts
+        usage.ACwatts = ACwatts
         
-        let calculatedPower = self.usage.voltage * (Double(self.usage.current) / 1000)
-        self.usage.batteryPower = isARM ? (SMC.shared.getValue("PPBR") ?? calculatedPower) : calculatedPower
-        self.usage.adapterPower = SMC.shared.getValue("PDTR") ?? 0
-        self.usage.adapterVoltage = 0
-        if !self.usage.isBatteryPowered, let adapterDetails = self.getAdapterDetails() {
-            self.usage.adapterVoltage = Double(adapterDetails["AdapterVoltage"] as? Int ?? 0) / 1000
+        let calculatedPower = usage.voltage * (Double(usage.current) / 1000)
+        usage.batteryPower = SMC.shared.getValue("PPBR") ?? calculatedPower
+        usage.adapterPower = SMC.shared.getValue("PDTR") ?? 0
+        usage.adapterVoltage = 0
+        if !usage.isBatteryPowered, let adapterDetails = self.getAdapterDetails() {
+            usage.adapterVoltage = Double(adapterDetails["AdapterVoltage"] as? Int ?? 0) / 1000
         }
         
-        self.usage.chargingCurrent = 0
-        self.usage.chargingVoltage = 0
+        usage.chargingCurrent = 0
+        usage.chargingVoltage = 0
         if let chargerData = self.getChargerData() {
-            if !self.usage.isBatteryPowered {
-                self.usage.chargingCurrent = chargerData["ChargingCurrent"] as? Int ?? 0
-                self.usage.chargingVoltage = chargerData["ChargingVoltage"] as? Int ?? 0
+            if !usage.isBatteryPowered {
+                usage.chargingCurrent = chargerData["ChargingCurrent"] as? Int ?? 0
+                usage.chargingVoltage = chargerData["ChargingVoltage"] as? Int ?? 0
             }
             
-            if !self.usage.optimizedChargingEngaged && !self.usage.isBatteryPowered && !self.usage.isCharging && self.usage.level < 1,
+            if !usage.optimizedChargingEngaged && !usage.isBatteryPowered && !usage.isCharging && usage.level < 1,
                let notChargingReason = chargerData["NotChargingReason"] as? Int, notChargingReason != 0 {
-                self.usage.optimizedChargingEngaged = true
+                usage.optimizedChargingEngaged = true
             }
         }
         
-        self.callback(self.usage)
+        self.state.withLock { $0.usage = usage }
+        self.callback(usage)
     }
     
     private func getBoolValue(_ forIdentifier: CFString) -> Bool? {
@@ -261,68 +241,46 @@ internal class UsageReader: Reader<Battery_Usage> {
     }
 }
 
-public class ProcessReader: Reader<[TopProcess]> {
+// Top processes by power (watts), from the energy the kernel attributes to each process, read via
+// the privileged helper.
+nonisolated public final class ProcessReader: Reader<[TopProcess]>, @unchecked Sendable {
+    private let sampler = ProcessStatsSampler(source: .helper) // task energy needs root
+    
     private var numberOfProcesses: Int {
-        get {
-            return Store.shared.int(key: "Battery_processes", defaultValue: 8)
-        }
+        Store.shared.int(key: "\(ModuleType.battery.stringValue)_processes", defaultValue: 8)
     }
     
     public override func setup() {
         self.popup = true
+        self.preview = true
+        self.setInterval(Store.shared.int(key: "\(ModuleType.battery.stringValue)_updateTopInterval", defaultValue: 2))
+    }
+    
+    public override func pause() {
+        super.pause()
+        self.sampler.reset()
+    }
+    
+    public override func stop() {
+        super.stop()
+        self.sampler.reset()
     }
     
     public override func read() {
-        if self.numberOfProcesses == 0 {
-            return
-        }
-        
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/top")
-        task.arguments = ["-o", "power", "-l", "2", "-n", "\(self.numberOfProcesses)", "-stats", "pid,command,power"]
-        
-        let outputPipe = Pipe()
-        defer {
-            outputPipe.fileHandleForReading.closeFile()
-        }
-        task.standardOutput = outputPipe
-        
-        do {
-            try task.run()
-        } catch let err {
-            error("error read ps: \(err.localizedDescription)", log: self.log)
-            return
-        }
-        
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        if outputData.isEmpty {
-            return
-        }
-        
-        let output = String(data: outputData.advanced(by: outputData.count/2), encoding: .utf8)
-        guard let output, !output.isEmpty else { return }
-        
-        var processes: [TopProcess] = []
-        output.enumerateLines { (line, _) in
-            if line.matches("^\\d+ *[^(\\d)]*\\d+\\.*\\d* *$") {
-                let str = line.trimmingCharacters(in: .whitespaces)
-                let pidFind = str.findAndCrop(pattern: "^\\d+")
-                let usageFind = pidFind.remain.findAndCrop(pattern: " +[0-9]+.*[0-9]*$")
-                let command = usageFind.remain.trimmingCharacters(in: .whitespaces)
-                let pid = Int(pidFind.cropped) ?? 0
-                guard let usage = Double(usageFind.cropped.filter("01234567890.".contains)) else {
-                    return
-                }
-                
-                var name: String = command
-                if let app = NSRunningApplication(processIdentifier: pid_t(pid)), let n = app.localizedName {
-                    name = n
-                }
-                
-                processes.append(TopProcess(pid: pid, name: name, usage: usage))
+        let limit = self.numberOfProcesses
+        guard limit > 0 else { return }
+        switch self.sampler.sample() {
+        case .unavailable:
+            self.callback([])
+        case .baseline:
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.read() }
+        case .changes(let elapsed, let changes):
+            let processes = changes.compactMap { change -> TopProcess? in
+                guard change.current.energy >= change.previous.energy else { return nil }
+                let watts = Double(change.current.energy - change.previous.energy) / 1e9 / elapsed
+                return watts > 0 ? TopProcess(pid: Int(change.current.pid), name: change.current.name, usage: watts) : nil
             }
+            self.callback(Array(processes.sorted { $0.usage > $1.usage }.prefix(limit)))
         }
-        
-        self.callback(processes.suffix(self.numberOfProcesses).sorted(by: { $0.usage > $1.usage }))
     }
 }

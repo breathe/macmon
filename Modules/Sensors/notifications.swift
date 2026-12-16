@@ -1,34 +1,29 @@
-//
-//  notifications.swift
-//  Sensors
-//
-//  Created by Serhiy Mytrovtsiy on 05/12/2023
-//  Using Swift 5.0
-//  Running on macOS 14.1
-//
-//  Copyright © 2023 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import Kit
 
-class Notifications: NotificationsWrapper {
-    private var unknownSensorsState: Bool {
-        Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
+@Observable
+final class SensorsNotificationsModel {
+    struct Item: Equatable {
+        let key: String
+        let name: String
+        let type: SensorType
     }
+    var sensors: [Item] = []
+}
+
+// A threshold per temperature sensor and fan.
+class Notifications: NotificationsWrapper {
+    private let model = SensorsNotificationsModel()
     
-    private var temperatureLevels: [KeyValue_t] = [
-        KeyValue_t(key: "", value: "Disabled")
-    ]
-    private let temperatureList: [String] = ["30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "96", "100", "105", "110"]
+    private static let temperatureLevels: [SettingsOption] = [SettingsOption("", "Disabled")] +
+        ["30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "96", "100", "105", "110"].compactMap { value in
+            Double(value).map { SettingsOption(value, temperature($0)) }
+        }
     
     public init(_ module: ModuleType) {
         super.init(module)
-        for p in self.temperatureList {
-            if let v = Double(p) {
-                self.temperatureLevels.append(KeyValue_t(key: p, value: temperature(v)))
-            }
-        }
+        self.setContent(SensorsNotificationsView(model: self.model))
     }
     
     required init?(coder: NSCoder) {
@@ -36,60 +31,43 @@ class Notifications: NotificationsWrapper {
     }
     
     internal func setup(_ values: [Sensor_p]? = nil) {
-        guard var values = values else { return }
-        values = values.filter({ $0.type == .fan || $0.type == .temperature })
-        if !self.unknownSensorsState {
-            values = values.filter({ $0.group != .unknown })
-        }
-        self.subviews.forEach({ $0.removeFromSuperview() })
-        self.initIDs(values.map{$0.key})
-        
-        var types: [SensorType] = []
-        values.forEach { (s: Sensor_p) in
-            if !types.contains(s.type) {
-                types.append(s.type)
-            }
-        }
-        
-        types.forEach { (typ: SensorType) in
-            let filtered = values.filter{ $0.type == typ }
-            var groups: [SensorGroup] = []
-            filtered.forEach { (s: Sensor_p) in
-                if !groups.contains(s.group) {
-                    groups.append(s.group)
-                }
-            }
-            
-            let section = PreferencesSection(title: localizedString(typ.rawValue))
-            groups.forEach { (group: SensorGroup) in
-                filtered.filter{ $0.group == group }.forEach { (s: Sensor_p) in
-                    let btn = self.selectView(
-                        action: #selector(self.changeSensorNotificaion),
-                        items: s.type == .temperature ? self.temperatureLevels : notificationLevels,
-                        selected: s.notificationThreshold
-                    )
-                    btn.identifier = NSUserInterfaceItemIdentifier(rawValue: s.key)
-                    section.add(PreferencesRow(localizedString(s.name), component: btn))
-                }
-            }
-            self.addArrangedSubview(section)
-        }
+        guard let values else { return }
+        let unknown = Store.shared.bool(key: "Sensors_unknown", defaultValue: false)
+        let items = values.filter { ($0.type == .fan || $0.type == .temperature) && (unknown || $0.group != .unknown) }
+            .map { SensorsNotificationsModel.Item(key: $0.key, name: $0.name, type: $0.type) }
+        self.initIDs(items.map(\.key))
+        if items != self.model.sensors { self.model.sensors = items }
     }
     
     internal func usageCallback(_ values: [Sensor_p]) {
-        let sensors = values.filter({ !$0.notificationThreshold.isEmpty })
         let title = localizedString("Sensor threshold")
-        
-        for s in sensors {
-            if let threshold = Double(s.notificationThreshold) {
-                let subtitle = localizedString("\(localizedString(s.name)): \(s.formattedPopupValue)")
-                self.checkDouble(id: s.key, value: s.value, threshold: threshold, title: title, subtitle: subtitle)
-            }
+        for sensor in values where !sensor.notificationThreshold.isEmpty {
+            guard let threshold = Double(sensor.notificationThreshold) else { continue }
+            self.checkDouble(id: sensor.key, value: sensor.value, threshold: threshold, title: title,
+                             subtitle: "\(localizedString(sensor.name)): \(sensor.formattedPopupValue)")
         }
     }
     
-    @objc private func changeSensorNotificaion(_ sender: NSMenuItem) {
-        guard let id = sender.identifier, let key = sender.representedObject as? String else { return }
-        Store.shared.set(key: "sensor_\(id.rawValue)_notification", value: key)
+    fileprivate static func options(for type: SensorType) -> [SettingsOption] {
+        type == .temperature ? Notifications.temperatureLevels : .list(notificationLevels)
+    }
+}
+
+private struct SensorsNotificationsView: View {
+    let model: SensorsNotificationsModel
+    
+    var body: some View {
+        VStack(spacing: Constants.Settings.margin) {
+            ForEach([SensorType.temperature, .fan], id: \.self) { type in
+                let sensors = self.model.sensors.filter { $0.type == type }
+                if !sensors.isEmpty {
+                    SettingsSection(type.rawValue) {
+                        ForEach(sensors, id: \.key) { sensor in
+                            SettingsPicker(sensor.name, key: "sensor_\(sensor.key)_notification", defaultValue: "", options: Notifications.options(for: type))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -1,15 +1,5 @@
-//
-//  Tachometer.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 11/10/2021.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2021 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class Tachometer: WidgetWrapper {
     private var labelState: Bool = false
@@ -90,34 +80,22 @@ public class Tachometer: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Label"), component: self.switchView(
-                action: #selector(self.toggleLabel),
-                state: self.labelState
-            )),
-            PreferencesRow(localizedString("Monochrome accent"), component: self.switchView(
-                action: #selector(self.toggleMonochrome),
-                state: self.monochromeState
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleLabel(_ sender: NSControl) {
-        self.labelState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_label", value: self.labelState)
-        
-        let x = self.labelState ? 6 + Constants.Widget.spacing : 0
-        self.labelView!.isHidden = !self.labelState
-        self.chart.setFrameOrigin(NSPoint(x: x, y: 0))
-        self.setWidth(self.labelState ? self.size+x : self.size)
-    }
-    
-    @objc private func toggleMonochrome(_ sender: NSControl) {
-        self.monochromeState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_monochrome", value: self.monochromeState)
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsToggle("Label", key: "\(key)_label", defaultValue: self.labelState) { [weak self] in
+                    guard let self else { return }
+                    self.labelState = Store.shared.bool(key: "\(key)_label", defaultValue: self.labelState)
+                    let x = self.labelState ? 6 + Constants.Widget.spacing : 0
+                    self.labelView?.isHidden = !self.labelState
+                    self.chart.setFrameOrigin(NSPoint(x: x, y: 0))
+                    self.setWidth(self.labelState ? self.size + x : self.size)
+                }
+                SettingsToggle("Monochrome accent", key: "\(key)_monochrome", defaultValue: self.monochromeState) { [weak self] in
+                    guard let self else { return }
+                    self.monochromeState = Store.shared.bool(key: "\(key)_monochrome", defaultValue: self.monochromeState)
+                }
+            }
+        })
     }
 }

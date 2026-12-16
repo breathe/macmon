@@ -1,15 +1,7 @@
-//
 //  Chart.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 18/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
 
 import Cocoa
+import SwiftUI
 
 public class LineChart: WidgetWrapper {
     private var labelState: Bool = false
@@ -55,8 +47,6 @@ public class LineChart: WidgetWrapper {
         }
     }
     
-    private var boxSettingsView: NSSwitch? = nil
-    private var frameSettingsView: NSSwitch? = nil
     
     public var NSLabelCharts: [NSAttributedString] = []
     
@@ -275,130 +265,58 @@ public class LineChart: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        let box = self.switchView(
-            action: #selector(self.toggleBox),
-            state: self.boxState
-        )
-        self.boxSettingsView = box
-        let frame = self.switchView(
-            action: #selector(self.toggleFrame),
-            state: self.frameState
-        )
-        self.frameSettingsView = frame
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Label"), component: self.switchView(
-                action: #selector(self.toggleLabel),
-                state: self.labelState
-            )),
-            PreferencesRow(localizedString("Value"), component: self.switchView(
-                action: #selector(self.toggleValue),
-                state: self.valueState
-            )),
-            PreferencesRow(localizedString("Box"), component: box),
-            PreferencesRow(localizedString("Frame"), component: frame),
-            PreferencesRow(localizedString("Gradient fill"), component: self.switchView(
-                action: #selector(self.toggleGradientFill),
-                state: self.gradientFillState
-            )),
-            PreferencesRow(localizedString("Color"), component: self.colorSelectView(
-                action: #selector(self.toggleColor),
-                items: self.colors,
-                selected: self.colorState.key
-            )),
-            PreferencesRow(localizedString("Colorize value"), component: self.switchView(
-                action: #selector(self.toggleValueColor),
-                state: self.valueColorState
-            )),
-            PreferencesRow(localizedString("Number of reads in the chart"), component: self.selectView(
-                action: #selector(self.toggleHistoryCount),
-                items: self.historyNumbers,
-                selected: "\(self.historyCount)"
-            )),
-            PreferencesRow(localizedString("Scaling"), component: self.selectView(
-                action: #selector(self.toggleScale),
-                items: Scale.allCases.filter({ $0 != .fixed }),
-                selected: self.scaleState.key
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleLabel(_ sender: NSControl) {
-        self.labelState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_label", value: self.labelState)
-        self.display()
-    }
-    
-    @objc private func toggleBox(_ sender: NSControl) {
-        self.boxState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_box", value: self.boxState)
-        
-        if self.frameState {
-            self.frameSettingsView?.state = .off
-            self.frameState = false
-            Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_frame", value: self.frameState)
-        }
-        
-        self.display()
-    }
-    
-    @objc private func toggleFrame(_ sender: NSControl) {
-        self.frameState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_frame", value: self.frameState)
-        
-        if self.boxState {
-            self.boxSettingsView?.state = .off
-            self.boxState = false
-            Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_box", value: self.boxState)
-        }
-        
-        self.display()
-    }
-    
-    @objc private func toggleValue(_ sender: NSControl) {
-        self.valueState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_value", value: self.valueState)
-        self.display()
-    }
-    
-    @objc private func toggleColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.colorState = SColor.fromString(key, defaultValue: self.colorState)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_color", value: self.colorState.key)
-        self.display()
-    }
-    
-    @objc private func toggleValueColor(_ sender: NSControl) {
-        self.valueColorState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_valueColor", value: self.valueColorState)
-        self.display()
-    }
-    
-    @objc private func toggleGradientFill(_ sender: NSControl) {
-        self.gradientFillState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_gradientFill", value: self.gradientFillState)
-        self.chart.setGradientFill(self.gradientFillState)
-        self.display()
-    }
-    
-    @objc private func toggleHistoryCount(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String, let value = Int(key) else { return }
-        self.historyCount = value
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_historyCount", value: value)
-        self.chart.reinit(value)
-        self.display()
-    }
-    
-    @objc private func toggleScale(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String,
-              let value = Scale.allCases.first(where: { $0.key == key }) else { return }
-        self.scaleState = value
-        self.chart.setScale(value)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_scale", value: key)
-        self.display()
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsToggle("Label", key: "\(key)_label", defaultValue: self.labelState) { [weak self] in
+                    guard let self else { return }
+                    self.labelState = Store.shared.bool(key: "\(key)_label", defaultValue: self.labelState)
+                    self.display()
+                }
+                SettingsToggle("Value", key: "\(key)_value", defaultValue: self.valueState) { [weak self] in
+                    guard let self else { return }
+                    self.valueState = Store.shared.bool(key: "\(key)_value", defaultValue: self.valueState)
+                    self.display()
+                }
+                SettingsExclusiveToggles("Box", firstKey: "\(key)_box", firstDefault: self.boxState,
+                                         "Frame", secondKey: "\(key)_frame", secondDefault: self.frameState) { [weak self] in
+                    guard let self else { return }
+                    self.boxState = Store.shared.bool(key: "\(key)_box", defaultValue: self.boxState)
+                    self.frameState = Store.shared.bool(key: "\(key)_frame", defaultValue: self.frameState)
+                    self.display()
+                }
+                SettingsToggle("Gradient fill", key: "\(key)_gradientFill", defaultValue: self.gradientFillState) { [weak self] in
+                    guard let self else { return }
+                    self.gradientFillState = Store.shared.bool(key: "\(key)_gradientFill", defaultValue: self.gradientFillState)
+                    self.chart.setGradientFill(self.gradientFillState)
+                    self.display()
+                }
+                SettingsColorPicker("Color", key: "\(key)_color", defaultValue: self.colorState, options: self.colors) { [weak self] in
+                    guard let self else { return }
+                    self.colorState = SColor.fromString(Store.shared.string(key: "\(key)_color", defaultValue: self.colorState.key), defaultValue: self.colorState)
+                    self.display()
+                }
+                SettingsToggle("Colorize value", key: "\(key)_valueColor", defaultValue: self.valueColorState) { [weak self] in
+                    guard let self else { return }
+                    self.valueColorState = Store.shared.bool(key: "\(key)_valueColor", defaultValue: self.valueColorState)
+                    self.display()
+                }
+                SettingsIntPicker("Number of reads in the chart", key: "\(key)_historyCount", defaultValue: self.historyCount,
+                                  options: .list(self.historyNumbers)) { [weak self] value in
+                    guard let self else { return }
+                    self.historyCount = value
+                    self.chart.reinit(value)
+                    self.display()
+                }
+                SettingsPicker("Scaling", key: "\(key)_scale", defaultValue: self.scaleState.key,
+                               options: .list(Scale.allCases.filter { $0 != .fixed })) { [weak self] in
+                    guard let self else { return }
+                    let value = Scale.fromString(Store.shared.string(key: "\(key)_scale", defaultValue: self.scaleState.key))
+                    self.scaleState = value
+                    self.chart.setScale(value)
+                    self.display()
+                }
+            }
+        })
     }
 }

@@ -1,14 +1,3 @@
-//
-//  bridge.h
-//  GPU
-//
-//  Created by Serhiy Mytrovtsiy on 02/04/2026
-//  Using Swift 6.0
-//  Running on macOS 15.1
-//
-//  Copyright © 2026 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 #ifndef bridge_h
 #define bridge_h
 
@@ -23,6 +12,7 @@ int64_t IOReportSimpleGetIntegerValue(CFDictionaryRef a, int32_t b);
 void IOReportMergeChannels(CFDictionaryRef a, CFDictionaryRef b, CFTypeRef null);
 IOReportSubscriptionRef IOReportCreateSubscription(void* a, CFMutableDictionaryRef b, CFMutableDictionaryRef* c, uint64_t d, CFTypeRef e);
 CFDictionaryRef IOReportCreateSamples(IOReportSubscriptionRef a, CFMutableDictionaryRef b, CFTypeRef c);
+CFDictionaryRef IOReportCreateSamplesDelta(CFDictionaryRef a, CFDictionaryRef b, CFTypeRef c);
 CFStringRef IOReportChannelGetGroup(CFDictionaryRef a);
 CFStringRef IOReportChannelGetSubGroup(CFDictionaryRef a);
 CFStringRef IOReportChannelGetChannelName(CFDictionaryRef a);

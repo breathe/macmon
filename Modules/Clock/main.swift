@@ -1,14 +1,3 @@
-//
-//  main.swift
-//  Clock
-//
-//  Created by Serhiy Mytrovtsiy on 23/03/2023
-//  Using Swift 5.0
-//  Running on macOS 13.2
-//
-//  Copyright © 2023 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Foundation
 import Kit
 
@@ -62,7 +51,7 @@ public struct Clock_t: Codable {
         Clock_t.formatter(format: self.format, tz: self.tz, calendarKey: self.calendar).string(from: self.value ?? Date())
     }
     
-    private static let formattersQueue = DispatchQueue(label: "eu.exelban.Stats.Clock.formatters")
+    private static let formattersQueue = DispatchQueue(label: "net.breatheoften.macstats.Clock.formatters")
     private static var formatters: [String: DateFormatter] = [:]
     
     private static func formatter(format: String, tz: String, calendarKey: String) -> DateFormatter {
@@ -111,7 +100,7 @@ public class Clock: Module {
             return objectsDecoded
         }
     }
-    private static let listQueue = DispatchQueue(label: "eu.exelban.Stats.Clock.list")
+    private static let listQueue = DispatchQueue(label: "net.breatheoften.macstats.Clock.list")
     private static var cachedList: (raw: Data, list: [Clock_t])? = nil
     
     public init() {
@@ -151,10 +140,8 @@ public class Clock: Module {
             }
         }
         
-        DispatchQueue.main.async(execute: {
-            self.popupView.callback(clocks)
-            self.portalView.callback(clocks)
-        })
+        self.popupView.callback(clocks)
+        self.portalView.callback(clocks)
         
         self.menuBar.widgets.filter{ $0.isActive }.forEach { (w: SWidget) in
             switch w.item {
@@ -197,8 +184,7 @@ extension Clock {
             "islamic-umalqura"
         ]
         
-        if #available(macOS 26.0, *) {
-            identifiers.append(contentsOf: [
+        identifiers.append(contentsOf: [
                 "bangla",
                 "gujarati",
                 "kannada",
@@ -210,8 +196,7 @@ extension Clock {
                 "vikram",
                 "dangi",
                 "vietnamese"
-            ])
-        }
+        ])
         
         return identifiers.filter { NSCalendar(calendarIdentifier: NSCalendar.Identifier($0)) != nil }
     }

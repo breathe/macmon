@@ -1,13 +1,4 @@
-//
 //  Chart.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 17/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
 // swiftlint:disable file_length
 
 import Cocoa
@@ -156,13 +147,11 @@ private func drawToolTip(_ frame: NSRect, _ point: CGPoint, value: String, subti
 
 public class ChartView: NSView {
     public var id: String = UUID().uuidString
-    fileprivate let stateQueue: DispatchQueue
     
     fileprivate var animationEnabled: Bool = false
     fileprivate let animationDuration: CFTimeInterval = 0.25
     
-    fileprivate init(frame: NSRect, queueLabel: String) {
-        self.stateQueue = DispatchQueue(label: queueLabel, attributes: .concurrent)
+    public override init(frame: NSRect) {
         super.init(frame: frame)
         self.wantsLayer = true
         self.layerContentsRedrawPolicy = .onSetNeedsDisplay
@@ -172,12 +161,14 @@ public class ChartView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
     
+    // Chart state is only touched on the main actor (readers deliver values there), so these are
+    // direct calls; they remain as seams for the subclasses.
     fileprivate func read<T>(_ block: () -> T) -> T {
-        self.stateQueue.sync(execute: block)
+        block()
     }
     
-    fileprivate func write(_ block: @escaping () -> Void) {
-        self.stateQueue.async(flags: .barrier, execute: block)
+    fileprivate func write(_ block: () -> Void) {
+        block()
     }
     
     fileprivate func displayIfVisible() {
@@ -195,11 +186,11 @@ public class ChartView: NSView {
         self.read { self.animationEnabled } && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
     
-    fileprivate func onMain(_ block: @escaping () -> Void) {
+    fileprivate func onMain(_ block: @escaping @MainActor @Sendable () -> Void) {
         if Thread.isMainThread {
-            block()
+            MainActor.assumeIsolated(block)
         } else {
-            DispatchQueue.main.async(execute: block)
+            DispatchQueue.main.async { MainActor.assumeIsolated(block) }
         }
     }
     
@@ -387,7 +378,7 @@ public class LineChartView: ChartView {
         self.fixedScale = fixedScale
         self.zeroValue = zeroValue
         
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Line")
+        super.init(frame: frame)
         self.animationEnabled = animation
         
         self.dateFormatter.dateFormat = "dd/MM HH:mm:ss"
@@ -838,162 +829,6 @@ public class LineChartView: ChartView {
     }
 }
 
-public final class NetworkChartData {
-    fileprivate let input: LineChartData
-    fileprivate let output: LineChartData
-    
-    public init(capacity: Int) {
-        self.input = LineChartData(capacity: capacity)
-        self.output = LineChartData(capacity: capacity)
-    }
-    
-    public func append(upload: Double, download: Double, at date: Date = Date()) {
-        self.input.append(DoubleValue(download, at: date))
-        self.output.append(DoubleValue(upload, at: date))
-    }
-    
-    public func resize(_ capacity: Int) {
-        self.input.resize(capacity)
-        self.output.resize(capacity)
-    }
-}
-
-public class NetworkChartView: ChartView {
-    private var base: DataSizeBase = .byte
-    private var speedUnit: String = NetworkSpeedUnitAuto
-    
-    private var reversedOrder: Bool
-    
-    private var inChart: LineChartView
-    private var outChart: LineChartView
-    
-    public init(
-        frame: NSRect = .zero,
-        num: Int,
-        minMax: Bool = true,
-        reversedOrder: Bool = false,
-        outColor: NSColor = .systemRed,
-        inColor: NSColor = .systemBlue,
-        scale: Scale = .none,
-        fixedScale: Double = 1,
-        animation: Bool = true,
-        history: NetworkChartData? = nil
-    ) {
-        self.reversedOrder = reversedOrder
-        
-        let safeHeight = max(frame.height, 2)
-        let topFrame = NSRect(x: frame.origin.x, y: safeHeight/2, width: frame.width, height: safeHeight/2)
-        let bottomFrame = NSRect(x: frame.origin.x, y: 0, width: frame.width, height: safeHeight/2)
-        let inFrame = self.reversedOrder ? topFrame : bottomFrame
-        let outFrame = self.reversedOrder ? bottomFrame : topFrame
-        self.inChart = LineChartView(frame: inFrame, num: num, color: inColor, scale: scale, fixedScale: fixedScale, zeroValue: 256.0, animation: animation, history: history?.input)
-        self.outChart = LineChartView(frame: outFrame, num: num, color: outColor, scale: scale, fixedScale: fixedScale, zeroValue: 256.0, animation: animation, history: history?.output)
-        
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Network")
-        
-        self.inChart.setMinMax(minMax)
-        self.outChart.setMinMax(minMax)
-        
-        self.inChart.setFlipY(!self.reversedOrder)
-        self.outChart.setFlipY(self.reversedOrder)
-        
-        let tooltip: (DoubleValue) -> String = { [weak self] v in
-            let base: DataSizeBase = self?.read { self?.base ?? .byte } ?? .byte
-            let speedUnit: String = self?.read { self?.speedUnit ?? NetworkSpeedUnitAuto } ?? NetworkSpeedUnitAuto
-            return Units(bytes: Int64(v.value)).getReadableSpeed(base: base, unit: speedUnit)
-        }
-        self.inChart.setToolTipFunc(tooltip)
-        self.outChart.setToolTipFunc(tooltip)
-        
-        self.addSubview(self.inChart)
-        self.addSubview(self.outChart)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func setBase(_ newBase: DataSizeBase) {
-        self.write { self.base = newBase }
-    }
-    
-    public func setSpeedUnit(_ newUnit: String) {
-        self.write { self.speedUnit = newUnit }
-    }
-    
-    public func addValue(upload: Double, download: Double, at date: Date = Date()) {
-        self.inChart.addValue(DoubleValue(download, at: date))
-        self.outChart.addValue(DoubleValue(upload, at: date))
-    }
-    
-    public func historyUpdated() {
-        self.inChart.historyUpdated()
-        self.outChart.historyUpdated()
-    }
-    
-    public func reinit(_ num: Int = 60) {
-        self.inChart.reinit(num)
-        self.outChart.reinit(num)
-    }
-    
-    public func setScale(_ newScale: Scale, _ fixedScale: Double = 1) {
-        self.inChart.setScale(newScale, fixedScale: fixedScale)
-        self.outChart.setScale(newScale, fixedScale: fixedScale)
-    }
-    
-    public override func setAnimation(_ enabled: Bool) {
-        self.inChart.setAnimation(enabled)
-        self.outChart.setAnimation(enabled)
-    }
-    
-    public func setReverseOrder(_ newValue: Bool) {
-        guard self.reversedOrder != newValue else { return }
-        self.reversedOrder = newValue
-        
-        self.inChart.setFlipY(!self.reversedOrder)
-        self.outChart.setFlipY(self.reversedOrder)
-        
-        let safeHeight = max(self.frame.height, 2)
-        let topFrame = CGPoint(x: 0, y: safeHeight/2)
-        let bottomFrame = CGPoint(x: 0, y: 0)
-        self.inChart.setFrameOrigin(self.reversedOrder ? topFrame : bottomFrame)
-        self.outChart.setFrameOrigin(self.reversedOrder ? bottomFrame : topFrame)
-        
-        self.inChart.display()
-        self.outChart.display()
-    }
-    
-    public func setColors(in inColor: NSColor? = nil, out outColor: NSColor? = nil) {
-        if let inColor {
-            self.inChart.setColor(inColor)
-        }
-        if let outColor {
-            self.outChart.setColor(outColor)
-        }
-    }
-    
-    public func setTooltipState(_ newState: Bool) {
-        self.inChart.setTooltipEnabled(newState)
-        self.outChart.setTooltipEnabled(newState)
-    }
-    
-    public func setLegend(x: Bool, y: Bool) {
-        self.inChart.setLegend(x: x, y: y)
-    }
-    
-    public override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        
-        let safeHeight = max(newSize.height, 2)
-        let halfHeight = safeHeight/2
-        let topFrame = NSRect(x: 0, y: halfHeight, width: newSize.width, height: halfHeight)
-        let bottomFrame = NSRect(x: 0, y: 0, width: newSize.width, height: halfHeight)
-        
-        self.inChart.frame = self.reversedOrder ? topFrame : bottomFrame
-        self.outChart.frame = self.reversedOrder ? bottomFrame : topFrame
-    }
-}
-
 public class PieChartView: ChartView {
     private var filled: Bool
     private var drawValue: Bool
@@ -1022,7 +857,7 @@ public class PieChartView: ChartView {
         self.lineCap = lineCap
         self.lineWidth = lineWidth
         
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Pie")
+        super.init(frame: frame)
         self.animationEnabled = animation
         
         self.setAccessibilityElement(true)
@@ -1160,7 +995,7 @@ public class TachometerGraphView: ChartView {
         self.filled = filled
         self.segments = segments
         
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Tachometer")
+        super.init(frame: frame)
         self.animationEnabled = animation
     }
     
@@ -1216,540 +1051,6 @@ public class TachometerGraphView: ChartView {
     }
 }
 
-public class GaugeChartView: ChartView {
-    private var segments: [ColorValue]
-    private var activeSegment: Int? = nil
-    private var title: String? = nil
-    
-    public init(frame: NSRect = .zero, segments: [ColorValue], title: String? = nil, animation: Bool = true) {
-        self.segments = segments
-        self.title = title
-        
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Gauge")
-        self.animationEnabled = animation
-        
-        self.setAccessibilityElement(true)
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public override func draw(_ rect: CGRect) {
-        var segments: [ColorValue] = []
-        var activeSegment: Int? = nil
-        var title: String? = nil
-        self.read {
-            segments = self.segments
-            activeSegment = self.activeSegment
-            title = self.title
-        }
-        guard let context = NSGraphicsContext.current?.cgContext, !segments.isEmpty else { return }
-        context.setShouldAntialias(true)
-        
-        let labelHeight: CGFloat = title != nil ? 13 : 0
-        let arcWidth: CGFloat = 6
-        let bottomPadding: CGFloat = labelHeight + 1
-        let centerPoint = CGPoint(x: self.frame.width/2, y: bottomPadding)
-        let availableHeight = self.frame.height - bottomPadding
-        let radius = min(self.frame.width/2, availableHeight) - arcWidth/2 - 1
-        
-        let total = segments.reduce(0) { $0 + $1.value }
-        let count = segments.count
-        let gap: CGFloat = count > 1 ? 0.025 * CGFloat.pi : 0
-        let drawSpan = CGFloat.pi - gap * CGFloat(count - 1)
-        
-        var ranges: [(start: CGFloat, end: CGFloat)] = []
-        var previousAngle = CGFloat.pi
-        for segment in segments {
-            let frac: CGFloat = total > 0 ? CGFloat(segment.value)/CGFloat(total) : 0
-            let currentAngle = previousAngle - frac * drawSpan
-            ranges.append((previousAngle, currentAngle))
-            previousAngle = currentAngle - gap
-        }
-        
-        context.setLineWidth(arcWidth)
-        context.setLineCap(.round)
-        
-        for i in 0..<segments.count {
-            if let color = segments[i].color {
-                context.setStrokeColor(color.cgColor)
-            }
-            context.addArc(center: centerPoint, radius: radius, startAngle: ranges[i].start, endAngle: ranges[i].end, clockwise: true)
-            context.strokePath()
-        }
-        
-        if let activeSegment, activeSegment >= 0, activeSegment < ranges.count {
-            let range = ranges[activeSegment]
-            let needleAngle = (range.start + range.end) / 2
-            let needleEndSize: CGFloat = 2
-            let needleLength = radius - arcWidth/2 - 1
-            
-            let tip = CGPoint(
-                x: centerPoint.x + needleLength * cos(needleAngle),
-                y: centerPoint.y + needleLength * sin(needleAngle)
-            )
-            let perpAngle = needleAngle + CGFloat.pi/2
-            let base1 = CGPoint(
-                x: centerPoint.x + needleEndSize * cos(perpAngle),
-                y: centerPoint.y + needleEndSize * sin(perpAngle)
-            )
-            let base2 = CGPoint(
-                x: centerPoint.x - needleEndSize * cos(perpAngle),
-                y: centerPoint.y - needleEndSize * sin(perpAngle)
-            )
-            
-            let needlePath = NSBezierPath()
-            needlePath.move(to: tip)
-            needlePath.line(to: base1)
-            needlePath.line(to: base2)
-            needlePath.close()
-            
-            let needleCirclePath = NSBezierPath(
-                roundedRect: NSRect(
-                    x: centerPoint.x - needleEndSize,
-                    y: centerPoint.y - needleEndSize,
-                    width: needleEndSize * 2,
-                    height: needleEndSize * 2
-                ),
-                xRadius: needleEndSize * 2,
-                yRadius: needleEndSize * 2
-            )
-            needleCirclePath.close()
-            
-            NSColor.systemBlue.setFill()
-            needlePath.fill()
-            needleCirclePath.fill()
-        }
-        
-        if let title {
-            let style = NSMutableParagraphStyle()
-            style.alignment = .center
-            let stringAttributes = [
-                NSAttributedString.Key.font: NSFont.systemFont(ofSize: 10, weight: .medium),
-                NSAttributedString.Key.foregroundColor: self.isDarkMode ? NSColor.white : NSColor.textColor,
-                NSAttributedString.Key.paragraphStyle: style
-            ]
-            let str = NSAttributedString(string: title, attributes: stringAttributes)
-            let size = str.size()
-            str.draw(with: CGRect(x: 0, y: 0, width: self.frame.width, height: size.height))
-        }
-    }
-    
-    public func setActiveSegment(_ index: Int) {
-        self.write { self.activeSegment = index }
-        self.fadeOrDisplay()
-    }
-    
-    public func setTitle(_ value: String) {
-        self.write {
-            guard self.title != value else { return }
-            self.title = value
-        }
-        self.displayIfVisible()
-    }
-    
-    public func setSegments(_ segments: [ColorValue]) {
-        self.write { self.segments = segments }
-        self.fadeOrDisplay()
-    }
-}
-
-public class ColumnChartView: ChartView {
-    private var values: [ColorValue] = []
-    private var cursor: CGPoint? = nil
-    
-    public init(frame: NSRect = NSRect.zero, num: Int, animation: Bool = true) {
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Column")
-        self.animationEnabled = animation
-        self.values = Array(repeating: ColorValue(0, color: .controlAccentColor), count: num)
-        
-        self.addTrackingArea(NSTrackingArea(
-            rect: CGRect(x: 0, y: 0, width: self.frame.width, height: self.frame.height),
-            options: [
-                .activeAlways,
-                .mouseEnteredAndExited,
-                .mouseMoved,
-                .inVisibleRect
-            ],
-            owner: self, userInfo: nil
-        ))
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public override func draw(_ dirtyRect: NSRect) {
-        var values: [ColorValue] = []
-        self.read {
-            values = self.values
-        }
-        
-        guard !values.isEmpty else { return }
-        
-        let spacing: CGFloat = 2
-        let count: CGFloat = CGFloat(values.count)
-        guard count > 0, self.frame.width > 0, self.frame.height > 0 else { return }
-        
-        let partitionSize: CGSize = CGSize(width: (self.frame.width - (count*spacing)) / count, height: self.frame.height)
-        let radius: CGFloat = min(3, partitionSize.width/2)
-        
-        var list: [(value: Double, path: NSBezierPath)] = []
-        var x: CGFloat = 0
-        for i in 0..<values.count {
-            let track = NSBezierPath(
-                roundedRect: NSRect(x: x, y: 0, width: partitionSize.width, height: partitionSize.height),
-                xRadius: radius, yRadius: radius
-            )
-            NSColor.underPageBackgroundColor.withAlphaComponent(0.25).setFill()
-            track.fill()
-            track.close()
-            
-            let value = values[i]
-            let color = value.color ?? .controlAccentColor
-            let h = min(max(0, CGFloat(value.value) * partitionSize.height), partitionSize.height)
-            
-            if h > 0 {
-                let fill = NSBezierPath(
-                    roundedRect: NSRect(x: x, y: 0, width: partitionSize.width, height: h),
-                    xRadius: radius, yRadius: radius
-                )
-                if let gradient = NSGradient(colors: [
-                    color.withAlphaComponent(0.5),
-                    color.withAlphaComponent(1.0)
-                ]) {
-                    gradient.draw(in: fill, angle: 90)
-                } else {
-                    color.setFill()
-                    fill.fill()
-                }
-                fill.close()
-            }
-            
-            x += partitionSize.width + spacing
-            list.append((value: value.value, path: track))
-        }
-        
-        if let p = self.cursor {
-            let matchingBlock = list.first(where: { $0.path.contains(p) })
-            if let block = matchingBlock {
-                let value = "\(Int(block.value.rounded(toPlaces: 2) * 100))%"
-                drawToolTip(self.bounds, p, value: value)
-            }
-        }
-    }
-    
-    public func setValues(_ values: [ColorValue]) {
-        self.write { self.values = sanitized(values) }
-        self.fadeOrDisplay()
-    }
-    
-    public override func mouseEntered(with event: NSEvent) {
-        self.cursor = self.convert(event.locationInWindow, from: nil)
-        self.needsDisplay = true
-    }
-    public override func mouseMoved(with event: NSEvent) {
-        self.cursor = self.convert(event.locationInWindow, from: nil)
-        self.needsDisplay = true
-    }
-    public override func mouseDragged(with event: NSEvent) {
-        self.cursor = self.convert(event.locationInWindow, from: nil)
-        self.needsDisplay = true
-    }
-    public override func mouseExited(with event: NSEvent) {
-        self.cursor = nil
-        self.needsDisplay = true
-    }
-    
-    public override func updateTrackingAreas() {
-        self.trackingAreas.forEach({ self.removeTrackingArea($0) })
-        self.addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [
-                .activeAlways,
-                .mouseEnteredAndExited,
-                .mouseMoved,
-                .inVisibleRect
-            ],
-            owner: self, userInfo: nil
-        ))
-        super.updateTrackingAreas()
-    }
-}
-
-public final class BatteryChartData {
-    private let lock = NSLock()
-    fileprivate struct Sample {
-        let ts: Date
-        let value: Double
-        let charging: Bool
-        let connected: Bool
-    }
-    
-    fileprivate let duration: TimeInterval = 10*60
-    private let sampleLifetime: TimeInterval = 10
-    private var points: [Sample] = []
-    
-    public init() {}
-    
-    public func append(_ value: Double, charging: Bool, connected: Bool, at date: Date = Date()) {
-        guard value.isFinite, date.timeIntervalSince1970.isFinite else { return }
-        let sample = Sample(ts: date, value: min(max(value, 0), 1), charging: connected && charging, connected: connected)
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        let cutoff = date.addingTimeInterval(-self.duration-self.sampleLifetime)
-        self.points.removeAll{ $0.ts < cutoff || $0.ts.timeIntervalSinceReferenceDate >= date.timeIntervalSinceReferenceDate }
-        self.points.append(sample)
-    }
-    
-    fileprivate func history(at date: Date) -> [(sample: Sample, end: Date)] {
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        let points = self.points.filter{ $0.ts.timeIntervalSinceReferenceDate <= date.timeIntervalSinceReferenceDate }
-        let cutoff = date.addingTimeInterval(-self.duration)
-        return points.enumerated().compactMap { (index, sample) in
-            let next = index+1 < points.count ? points[index+1].ts : date
-            let end = min(next, sample.ts.addingTimeInterval(self.sampleLifetime))
-            guard end.timeIntervalSinceReferenceDate >= cutoff.timeIntervalSinceReferenceDate else { return nil }
-            return (sample, end)
-        }
-    }
-    
-}
-
-public class BatteryChartView: ChartView {
-    private let history: BatteryChartData
-    private var cursor: CGPoint? = nil
-    private let dateFormatter = DateFormatter()
-    
-    public init(frame: NSRect = .zero, history: BatteryChartData = BatteryChartData()) {
-        self.history = history
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Battery")
-        self.dateFormatter.dateFormat = "HH:mm:ss"
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public func historyUpdated() {
-        self.displayIfVisible()
-    }
-    
-    public func addValue(_ value: Double, charging: Bool, connected: Bool, at date: Date = Date()) {
-        self.history.append(value, charging: charging, connected: connected, at: date)
-        self.displayIfVisible()
-    }
-    
-    public override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        
-        let plot = NSRect(x: 6, y: 6, width: self.bounds.width-12, height: self.bounds.height-12)
-        guard plot.width > 0, plot.height > 0 else { return }
-        let now = Date()
-        let start = now.addingTimeInterval(-self.history.duration)
-        let history = self.history.history(at: now)
-        
-        func x(_ date: Date) -> CGFloat {
-            plot.minX + CGFloat(max(0, min(date.timeIntervalSince(start)/self.history.duration, 1))) * plot.width
-        }
-        
-        var periods: [(start: Date, end: Date)] = []
-        for (sample, end) in history where sample.charging && end > sample.ts {
-            if let last = periods.last, last.end == sample.ts {
-                periods[periods.count-1].end = end
-            } else {
-                periods.append((sample.ts, end))
-            }
-        }
-        for period in periods {
-            let width = x(period.end)-x(period.start)
-            NSColor.systemGreen.withAlphaComponent(0.15).setFill()
-            NSBezierPath(rect: NSRect(x: x(period.start), y: plot.minY, width: width, height: plot.height)).fill()
-        }
-        
-        let count = 60
-        let step = plot.width / CGFloat(count)
-        NSColor.systemGray.withAlphaComponent(0.1).setFill()
-        for index in 0..<count {
-            let rect = NSRect(x: plot.minX + CGFloat(index)*step + 0.5, y: plot.minY, width: max(0.5, step-1), height: plot.height)
-            NSBezierPath(roundedRect: rect, xRadius: rect.width/2, yRadius: rect.width/2).fill()
-        }
-        
-        var columns: [BatteryChartData.Sample?] = Array(repeating: nil, count: count)
-        for (sample, _) in history where sample.ts.timeIntervalSinceReferenceDate >= start.timeIntervalSinceReferenceDate {
-            let index = min(count-1, Int(sample.ts.timeIntervalSince(start)/self.history.duration * Double(count)))
-            columns[index] = sample
-        }
-        NSColor.systemGreen.setFill()
-        for (index, sample) in columns.enumerated() {
-            guard let sample, sample.value > 0 else { continue }
-            let rect = NSRect(x: plot.minX + CGFloat(index)*step + 0.5, y: plot.minY, width: max(0.5, step-1), height: plot.height*sample.value)
-            NSBezierPath(roundedRect: rect, xRadius: rect.width/2, yRadius: min(rect.width/2, rect.height/2)).fill()
-        }
-        
-        if let cursor = self.cursor, cursor.x >= plot.minX, cursor.x < plot.maxX {
-            let index = Int((cursor.x-plot.minX)/step)
-            if let sample = columns[index] {
-                let status = sample.charging ? "Charging" : (sample.connected ? "Plugged in" : "On battery")
-                drawToolTip(self.bounds, cursor, value: "\(Int((sample.value*100).rounded()))% · \(localizedString(status))", subtitle: self.dateFormatter.string(from: sample.ts))
-            }
-        }
-    }
-    
-    public override func mouseEntered(with event: NSEvent) {
-        self.cursor = self.convert(event.locationInWindow, from: nil)
-        self.needsDisplay = true
-    }
-    public override func mouseMoved(with event: NSEvent) {
-        self.cursor = self.convert(event.locationInWindow, from: nil)
-        self.needsDisplay = true
-    }
-    public override func mouseExited(with event: NSEvent) {
-        self.cursor = nil
-        self.needsDisplay = true
-    }
-    
-    public override func updateTrackingAreas() {
-        self.trackingAreas.forEach({ self.removeTrackingArea($0) })
-        self.addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved, .inVisibleRect],
-            owner: self, userInfo: nil
-        ))
-        super.updateTrackingAreas()
-    }
-}
-
-public final class GridChartData {
-    private let lock = NSLock()
-    private var values: [DoubleValue?]
-    
-    public init(capacity: Int) {
-        self.values = Array(repeating: nil, count: max(capacity, 1))
-    }
-    
-    public func snapshot() -> [DoubleValue?] {
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        return self.values
-    }
-    
-    public func append(_ value: Bool, at date: Date = Date()) {
-        self.lock.lock()
-        defer { self.lock.unlock() }
-        self.values.removeFirst()
-        self.values.append(DoubleValue(value ? 1 : 0, at: date))
-    }
-}
-
-public class GridChartView: ChartView {
-    private let okColor: NSColor = .systemGreen
-    private let notOkColor: NSColor = .systemRed
-    private let inactiveColor: NSColor = .underPageBackgroundColor.withAlphaComponent(0.4)
-    
-    private let history: GridChartData
-    private let grid: (rows: Int, columns: Int)
-    
-    private let dateFormatter = DateFormatter()
-    private var cursor: NSPoint? = nil
-    
-    public init(frame: NSRect = .zero, grid: (rows: Int, columns: Int), history: GridChartData? = nil) {
-        self.history = history ?? GridChartData(capacity: grid.rows * grid.columns)
-        self.grid = grid
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Grid")
-        
-        self.dateFormatter.dateFormat = "HH:mm:ss"
-        
-        self.addTrackingArea(NSTrackingArea(
-            rect: CGRect(x: 0, y: 0, width: self.frame.width, height: self.frame.height),
-            options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved, .inVisibleRect],
-            owner: self, userInfo: nil
-        ))
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    public override func draw(_ dirtyRect: NSRect) {
-        var grid: (rows: Int, columns: Int) = (0, 0)
-        var values: [DoubleValue?] = []
-        self.read {
-            grid = self.grid
-            values = self.history.snapshot()
-        }
-        
-        let spacing: CGFloat = 2
-        let size: CGSize = CGSize(
-            width: (self.frame.width - ((CGFloat(grid.rows)-1) * spacing)) / CGFloat(grid.rows),
-            height: (self.frame.height - ((CGFloat(grid.columns)-1) * spacing)) / CGFloat(grid.columns)
-        )
-        var origin: CGPoint = CGPoint(x: 0, y: (size.height + spacing) * CGFloat(grid.columns - 1))
-        
-        let cursor = self.cursor
-        var hovered: DoubleValue? = nil
-        
-        var i: Int = 0
-        for _ in 0..<grid.columns {
-            for _ in 0..<grid.rows {
-                let rect = NSRect(origin: origin, size: size)
-                let box = NSBezierPath(roundedRect: rect, xRadius: 1, yRadius: 1)
-                (values[i].map { $0.value > 0 ? self.okColor : self.notOkColor } ?? self.inactiveColor).setFill()
-                box.fill()
-                box.close()
-                if let c = cursor, rect.contains(c), let v = values[i] {
-                    hovered = v
-                }
-                i += 1
-                origin.x += size.width + spacing
-            }
-            origin.x = 0
-            origin.y -= size.height + spacing
-        }
-        
-        if let v = hovered, let c = cursor {
-            let text = self.dateFormatter.string(from: v.ts)
-            drawToolTip(self.bounds, c, value: text)
-        }
-    }
-    
-    public func historyUpdated() {
-        self.displayIfVisible()
-    }
-    
-    public func addValue(_ value: Bool, at date: Date = Date()) {
-        self.history.append(value, at: date)
-        self.displayIfVisible()
-    }
-    
-    public override func mouseEntered(with event: NSEvent) {
-        self.cursor = self.convert(event.locationInWindow, from: nil)
-        self.needsDisplay = true
-    }
-    
-    public override func mouseMoved(with event: NSEvent) {
-        self.cursor = self.convert(event.locationInWindow, from: nil)
-        self.needsDisplay = true
-    }
-    
-    public override func mouseExited(with event: NSEvent) {
-        self.cursor = nil
-        self.needsDisplay = true
-    }
-    
-    public override func updateTrackingAreas() {
-        self.trackingAreas.forEach({ self.removeTrackingArea($0) })
-        self.addTrackingArea(NSTrackingArea(
-            rect: CGRect(x: 0, y: 0, width: self.frame.width, height: self.frame.height),
-            options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved, .inVisibleRect],
-            owner: self, userInfo: nil
-        ))
-        super.updateTrackingAreas()
-    }
-}
-
 public class BarChartView: ChartView {
     private var values: [ColorValue] = []
     
@@ -1760,7 +1061,7 @@ public class BarChartView: ChartView {
         self.size = size
         self.horizontal = horizontal
         
-        super.init(frame: frame, queueLabel: "eu.exelban.Stats.Charts.Bar")
+        super.init(frame: frame)
         self.animationEnabled = animation
     }
     

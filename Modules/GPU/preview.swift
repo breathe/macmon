@@ -1,366 +1,149 @@
-//
-//  preview.swift
-//  Stats
-//
-//  Created by Serhiy Mytrovtsiy on 11/04/2026
-//  Using Swift 6.0
-//  Running on macOS 26.4
-//
-//  Copyright © 2026 Serhiy Mytrovtsiy. All rights reserved.
-//  
-
 import Cocoa
+import SwiftUI
 import Kit
 
-internal class Preview: PreviewWrapper {
-    private var latestProcesses: [TopProcess]?
-    private var latestLoad: GPU_Info?
-    private let utilizationHistory = LineChartData(capacity: 600)
-    private let aneHistory = LineChartData(capacity: 600)
-    private let memoryHistory = LineChartData(capacity: 600)
-    private let fpsHistory = LineChartData(capacity: 600)
-    
-    private var initialized: Bool = false
-    private var initializedProcesses: Bool = false
-    private var processes: ProcessesView? = nil
-    private var processesSection: PreferencesSection? = nil
-    
+// MARK: - Model
+
+// What the settings preview shows. Fed by the module even while the preview is closed.
+@Observable
+final class GPUPreviewModel {
+    var info: GPU_Info?
+    var processes: [TopProcess] = []
+    var processSlots: Int
+    var utilization = HistoryBuffer(capacity: 600)
+    var power = RawHistory(capacity: 600)
+    var memory = RawHistory(capacity: 600)
+    var fps = RawHistory(capacity: 600)
+
+    init(processSlots: Int) {
+        self.processSlots = processSlots
+    }
+
+    func update(_ info: GPU_Info, at date: Date = Date()) {
+        self.info = info
+        self.utilization.append([info.utilization, info.renderUtilization, info.tilerUtilization], at: date)
+        self.power.append([info.power, info.anePower], at: date)
+        self.memory.append([info.memory], at: date)
+        self.fps.append([info.fps], at: date)
+    }
+}
+
+// MARK: - Host
+
+internal class Preview: SwiftUIPreview {
+    private let model: GPUPreviewModel
+
     private var numberOfProcesses: Int {
         Store.shared.int(key: "\(self.module.stringValue)_processes", defaultValue: 8)
     }
-    
-    private var fpsField: NSTextField? = nil
-    
-    private var utilizationBar: BarChartView? = nil
-    private var utilizationField: NSTextField? = nil
-    
-    private var renderBar: BarChartView? = nil
-    private var renderField: NSTextField? = nil
-    
-    private var tilerBar: BarChartView? = nil
-    private var tilerField: NSTextField? = nil
-    
-    private var aneBar: BarChartView? = nil
-    private var aneField: NSTextField? = nil
-    
-    private var utilizationLineChart: LineChartView? = nil
-    private var aneLineChart: LineChartView? = nil
-    private var memoryLineChart: LineChartView? = nil
-    private var fpsLineChart: LineChartView? = nil
-    
-    private var selectedGPU: String {
-        Store.shared.string(key: "\(self.module.stringValue)_gpu", defaultValue: "")
-    }
-    
+
     public init(_ module: ModuleType) {
+        self.model = GPUPreviewModel(processSlots: Store.shared.int(key: "\(module.stringValue)_processes", defaultValue: 8))
         super.init(type: module)
     }
-    
-    public override func loadContent() {
-        self.addArrangedSubview(PreferencesSection([self.quickView()]))
-        
-        let (historyView, historyChart) = self.historyView(self.utilizationHistory)
-        self.utilizationLineChart = historyChart
-        
-        let (aneHistoryView, aneHistoryChart) = self.historyView(self.aneHistory)
-        self.aneLineChart = aneHistoryChart
-        
-        let (memoryHistoryView, memoryHistoryChart) = self.historyView(self.memoryHistory)
-        memoryHistoryChart.setLegend(x: true, y: false)
-        memoryHistoryChart.setToolTipFunc { v in
-            return Units(bytes: Int64(v.value)).getReadableMemory(style: .memory)
-        }
-        self.memoryLineChart = memoryHistoryChart
-        
-        let (fpsHistoryView, fpsHistoryChart) = self.historyView(self.fpsHistory)
-        fpsHistoryChart.setSuffix(" fps")
-        self.fpsLineChart = fpsHistoryChart
-        
-        let firstSplitView = NSStackView()
-        firstSplitView.orientation = .horizontal
-        firstSplitView.distribution = .fillEqually
-        firstSplitView.addArrangedSubview(PreferencesSection(title: localizedString("GPU utilization history"), [historyView]))
-        firstSplitView.addArrangedSubview(PreferencesSection(title: localizedString("ANE utilization history"), [aneHistoryView]))
-        
-        let secondSplitView = NSStackView()
-        secondSplitView.orientation = .horizontal
-        secondSplitView.distribution = .fillEqually
-        secondSplitView.addArrangedSubview(PreferencesSection(title: localizedString("Memory usage history"), [memoryHistoryView]))
-        secondSplitView.addArrangedSubview(PreferencesSection(title: localizedString("FPS history"), [fpsHistoryView]))
-        
-        self.addArrangedSubview(firstSplitView)
-        self.addArrangedSubview(secondSplitView)
-        #if arch(arm64)
-        self.addArrangedSubview(self.topProcesses())
-        #endif
-        
-        if let value = self.latestLoad { self.renderLoad(value) }
-        if let list = self.latestProcesses { self.renderProcesses(list) }
-    }
-    
-    public override func unloadContent() {
-        self.processes?.setLock(false)
-        self.arrangedSubviews.forEach { self.removeArrangedSubview($0) }
-        self.subviews.forEach { $0.removeFromSuperview() }
-        self.processes = nil
-        self.processesSection = nil
-        self.fpsField = nil
-        self.utilizationBar = nil
-        self.utilizationField = nil
-        self.renderBar = nil
-        self.renderField = nil
-        self.tilerBar = nil
-        self.tilerField = nil
-        self.aneBar = nil
-        self.aneField = nil
-        self.utilizationLineChart = nil
-        self.aneLineChart = nil
-        self.memoryLineChart = nil
-        self.fpsLineChart = nil
-        self.initialized = false
-        self.initializedProcesses = false
-    }
-    
+
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
-    
-    private func quickView() -> NSView {
-        let view = NSStackView()
-        view.distribution = .fill
-        view.orientation = .horizontal
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.heightAnchor.constraint(equalToConstant: 90).isActive = true
-        view.edgeInsets = NSEdgeInsets(
-            top: Constants.Settings.margin,
-            left: Constants.Settings.margin,
-            bottom: Constants.Settings.margin,
-            right: Constants.Settings.margin
-        )
-        view.spacing = Constants.Settings.margin
-        
-        let details: NSView = {
-            let view = NSStackView()
-            view.orientation = .vertical
-            view.distribution = .fillEqually
-            view.spacing = 2
-            
-            var titleValue = localizedString("Unknown")
-            let gpu = SystemKit.shared.device.info.gpu?.first{ $0.id == self.selectedGPU } ?? SystemKit.shared.device.info.gpu?.first
-            if let gpu {
-                if let name = gpu.name {
-                    titleValue = name
-                }
-                if let cores = gpu.cores {
-                    titleValue.append(" (\(cores) cores)")
-                }
-            }
-            
-            let fpsField = LabelField("0 FPS")
-            self.fpsField = fpsField
-            
-            let title = NSStackView()
-            title.addArrangedSubview(LabelField(titleValue))
-            title.addArrangedSubview(NSView())
-            title.addArrangedSubview(fpsField)
-            
-            let bars: NSView = {
-                let view = NSStackView()
-                view.orientation = .horizontal
-                view.distribution = .fillEqually
-                view.spacing = 4
-                
-                let left: NSView = {
-                    let view = NSStackView()
-                    view.orientation = .vertical
-                    view.distribution = .fillEqually
-                    view.spacing = 2
-                    
-                    let utilization = self.barView(title: localizedString("GPU utilization"))
-                    self.utilizationBar = utilization.1
-                    self.utilizationField = utilization.2
-                    let render = self.barView(title: localizedString("Renderer utilization"))
-                    self.renderBar = render.1
-                    self.renderField = render.2
-                    
-                    view.addArrangedSubview(utilization.0)
-                    view.addArrangedSubview(render.0)
-                    
-                    return view
-                }()
-                
-                let right: NSView = {
-                    let view = NSStackView()
-                    view.orientation = .vertical
-                    view.distribution = .fillEqually
-                    view.spacing = 2
-                    
-                    let ane = self.barView(title: localizedString("ANE utilization"))
-                    self.aneBar = ane.1
-                    self.aneField = ane.2
-                    let tiler = self.barView(title: localizedString("Tiler utilization"))
-                    self.tilerBar = tiler.1
-                    self.tilerField = tiler.2
-                    
-                    view.addArrangedSubview(ane.0)
-                    view.addArrangedSubview(tiler.0)
-                    
-                    return view
-                }()
-                
-                view.addArrangedSubview(left)
-                view.addArrangedSubview(right)
-                
-                return view
-            }()
-            
-            view.addArrangedSubview(title)
-            view.addArrangedSubview(bars)
-            
-            return view
-        }()
-        
-        view.addArrangedSubview(details)
-        
-        return view
+
+    override func makeView() -> AnyView {
+        AnyView(GPUPreviewView(model: self.model))
     }
-    
-    private func historyView(_ history: LineChartData) -> (NSView, LineChartView) {
-        let view: NSStackView = NSStackView()
-        view.orientation = .vertical
-        view.distribution = .fillEqually
-        view.spacing = Constants.Settings.margin*2
-        view.heightAnchor.constraint(equalToConstant: 140).isActive = true
-        
-        let chart = LineChartView(history: history)
-        chart.setLegend(x: true, y: true)
-        view.addArrangedSubview(chart)
-        
-        return (view, chart)
-    }
-    
-    private func barView(title: String) -> (NSView, BarChartView, NSTextField) {
-        let view = NSStackView()
-        view.orientation = .vertical
-        view.distribution = .fillEqually
-        view.spacing = 2
-        
-        let titleField = LabelField(title)
-        titleField.font = .systemFont(ofSize: 10, weight: .regular)
-        let valueField = ValueField()
-        valueField.font = .systemFont(ofSize: 10, weight: .regular)
-        
-        let header: NSStackView = NSStackView()
-        header.orientation = .horizontal
-        header.distribution = .fill
-        
-        header.addArrangedSubview(titleField)
-        header.addArrangedSubview(NSView())
-        header.addArrangedSubview(valueField)
-        
-        let bar = BarChartView(size: 8, horizontal: true)
-        bar.heightAnchor.constraint(equalToConstant: 8).isActive = true
-        
-        view.addArrangedSubview(header)
-        view.addArrangedSubview(bar)
-        
-        return (view, bar, valueField)
-    }
-    
-    private func topProcesses() -> NSView {
-        let view = ProcessesView(
-            values: [(localizedString("Usage"), nil)],
-            n: self.numberOfProcesses,
-            showPID: true,
-            showChart: true
-        )
-        self.processes = view
-        
-        let section = PreferencesSection(title: localizedString("Top processes"), [view])
-        section.isHidden = self.numberOfProcesses == 0
-        self.processesSection = section
-        
-        return section
-    }
-    
+
     public func numberOfProcessesUpdated() {
-        self.processes?.setLock(false)
-        self.processes?.setNumberOfProcesses(self.numberOfProcesses)
-        self.processesSection?.isHidden = self.numberOfProcesses == 0
-        self.initializedProcesses = false
+        self.model.processSlots = self.numberOfProcesses
     }
-    
+
     public func processCallback(_ list: [TopProcess]?) {
         guard let list else { return }
-        
-        DispatchQueue.main.async(execute: {
-            self.latestProcesses = list
-            guard self.contentLoaded else { return }
-            self.renderProcesses(list)
-        })
+        self.model.processes = list
     }
-    
-    private func renderProcesses(_ list: [TopProcess]) {
-        guard (self.window?.isVisible ?? false) || !self.initializedProcesses, let view = self.processes else { return }
-        
-        for i in 0..<view.count {
-            if list.indices.contains(i) {
-                let process = list[i]
-                view.set(i, process, [String(format: "%.1f%%", process.usage)], usage: ColorValue(min(process.usage / 100, 1), color: .systemBlue))
-            } else {
-                view.set(i, nil, [])
-            }
-        }
-        self.initializedProcesses = true
-    }
-    
+
     internal func loadCallback(_ value: GPU_Info) {
-        let date = Date()
-        DispatchQueue.main.async(execute: {
-            self.latestLoad = value
-            if let value = value.utilization {
-                self.utilizationHistory.append(DoubleValue(value, at: date))
-                self.utilizationLineChart?.historyUpdated()
-            }
-            if let value = value.aneUtilization {
-                self.aneHistory.append(DoubleValue(value, at: date))
-                self.aneLineChart?.historyUpdated()
-            }
-            if let value = value.memory {
-                self.memoryHistory.append(DoubleValue(value, at: date))
-                self.memoryLineChart?.historyUpdated()
-            }
-            if let value = value.fps {
-                self.fpsHistory.append(DoubleValue(value/100, at: date))
-                self.fpsLineChart?.historyUpdated()
-            }
-            guard self.contentLoaded else { return }
-            self.renderLoad(value)
-        })
+        self.model.update(value)
     }
-    
-    private func renderLoad(_ value: GPU_Info) {
-        if (self.window?.isVisible ?? false) || !self.initialized {
-            if let value = value.utilization {
-                self.utilizationField?.stringValue = "\(Int(value.rounded(toPlaces: 2) * 100))%"
-                self.utilizationBar?.setValue(ColorValue(value))
+}
+
+// MARK: - View
+
+struct GPUPreviewView: View {
+    let model: GPUPreviewModel
+
+    private var title: String {
+        guard let info = self.model.info else { return localizedString("Unknown") }
+        return info.cores.map { "\(info.model) (\($0) cores)" } ?? info.model
+    }
+
+    var body: some View {
+        VStack(spacing: Constants.Settings.margin) {
+            PreviewSection {
+                HStack(spacing: 16) {
+                    PreviewRing(value: self.model.info?.utilization ?? 0, label: "GPU utilization")
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(self.title).font(.system(size: 13, weight: .medium))
+                            Spacer()
+                            Text(self.model.info?.fps.map { "\(Int($0)) FPS" } ?? "")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(spacing: 8) {
+                                PreviewBar("Renderer utilization", value: self.model.info?.renderUtilization)
+                                PreviewBar("Tiler utilization", value: self.model.info?.tilerUtilization)
+                            }
+                            VStack(spacing: 3) {
+                                PopupDetailRow("GPU power", GPUPreviewView.watts(self.model.info?.power))
+                                PopupDetailRow("ANE power", GPUPreviewView.watts(self.model.info?.anePower))
+                                PopupDetailRow("Frequency", self.model.info?.frequency.map { "\(Int($0)) MHz" } ?? "n/a")
+                            }
+                        }
+                    }
+                }
             }
-            if let value = value.renderUtilization {
-                self.renderField?.stringValue = "\(Int(value.rounded(toPlaces: 2) * 100))%"
-                self.renderBar?.setValue(ColorValue(value))
+
+            HStack(alignment: .top, spacing: Constants.Settings.margin) {
+                PreviewSection("Utilization history") {
+                    PopupHistoryChart(self.model.utilization, series: [
+                        HistorySeries("GPU", color: .accentColor, filled: true),
+                        HistorySeries("renderer", color: .purple),
+                        HistorySeries("tiler", color: .orange, dashed: true)
+                    ], height: 100)
+                }
+                PreviewSection("Power history") {
+                    PopupHistoryChart(self.model.power.scaled, series: [
+                        HistorySeries("GPU", color: .orange, filled: true),
+                        HistorySeries("ANE", color: .pink, dashed: true)
+                    ], note: self.peak(self.model.power) { GPUPreviewView.watts($0) }, percentAxis: false, height: 100)
+                }
             }
-            if let value = value.tilerUtilization {
-                self.tilerField?.stringValue = "\(Int(value.rounded(toPlaces: 2) * 100))%"
-                self.tilerBar?.setValue(ColorValue(value))
+
+            HStack(alignment: .top, spacing: Constants.Settings.margin) {
+                PreviewSection("Memory history") {
+                    PopupHistoryChart(self.model.memory.scaled, series: [HistorySeries("in use", color: .blue, filled: true)],
+                                      note: self.peak(self.model.memory) { PopupFormat.bytes($0) }, percentAxis: false, height: 100)
+                }
+                PreviewSection("FPS history") {
+                    PopupHistoryChart(self.model.fps.scaled, series: [HistorySeries("frames", color: .green, filled: true)],
+                                      note: self.peak(self.model.fps) { "\(Int($0)) fps" }, percentAxis: false, height: 100)
+                }
             }
-            if let value = value.aneUtilization {
-                self.aneField?.stringValue = "\(Int(value.rounded(toPlaces: 2) * 100))%"
-                self.aneBar?.setValue(ColorValue(value))
+
+            if self.model.processSlots > 0 {
+                PreviewSection("Top processes") {
+                    PopupProcessList(self.model.processes, slots: self.model.processSlots,
+                                     value: { String(format: "%.1f%%", $0.usage) },
+                                     secondary: { $0.memory.map(PopupFormat.bytes) })
+                }
             }
-            if let value = value.fps {
-                self.fpsField?.stringValue = "\(Int(value)) FPS"
-            }
-            self.initialized = true
         }
+    }
+
+    private func peak(_ history: RawHistory, _ format: (Double) -> String) -> String? {
+        let peak = history.peak
+        return peak > 0 ? "peak \(format(peak))" : nil
+    }
+
+    private static func watts(_ value: Double?) -> String {
+        value.map { String(format: "%.2f W", $0) } ?? "n/a"
     }
 }

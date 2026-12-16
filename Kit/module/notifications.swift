@@ -1,15 +1,5 @@
-//
-//  notifications.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 04/12/2023
-//  Using Swift 5.0
-//  Running on macOS 14.1
-//
-//  Copyright © 2023 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import UserNotifications
 
 open class NotificationsWrapper: NSStackView {
@@ -31,6 +21,39 @@ open class NotificationsWrapper: NSStackView {
     
     required public init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+    
+    // MARK: Settings
+    
+    private var host: NSHostingView<AnyView>?
+    
+    // Shows the module's notification settings (SwiftUI) in the settings window.
+    public func setContent<V: View>(_ view: V) {
+        let root = AnyView(view.frame(maxWidth: .infinity, alignment: .leading))
+        if let host = self.host {
+            host.rootView = root
+            return
+        }
+        let host = NSHostingView(rootView: root)
+        host.sizingOptions = [.intrinsicContentSize]
+        self.addArrangedSubview(host)
+        host.widthAnchor.constraint(equalTo: self.widthAnchor).isActive = true
+        self.host = host
+    }
+    
+    // Store keys for a threshold named `name`: "<module>_notifications_<name>_state" and "..._value".
+    public func stateKey(_ name: String) -> String { "\(self.module)_notifications_\(name)_state" }
+    public func valueKey(_ name: String) -> String { "\(self.module)_notifications_\(name)_value" }
+    
+    // The threshold as a fraction when its switch is on, nil when off.
+    public func threshold(_ name: String, defaultValue: Int = 75) -> Double? {
+        guard Store.shared.bool(key: self.stateKey(name), defaultValue: false) else { return nil }
+        return Double(Store.shared.int(key: self.valueKey(name), defaultValue: defaultValue)) / 100
+    }
+    
+    // A percentage threshold row for `name`.
+    public func thresholdRow(_ title: String, _ name: String, defaultValue: Int = 75) -> SettingsThreshold {
+        SettingsThreshold(title, stateKey: self.stateKey(name), valueKey: self.valueKey(name), defaultValue: defaultValue)
     }
     
     public func willTerminate() {

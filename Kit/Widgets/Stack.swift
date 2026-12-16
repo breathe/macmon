@@ -1,15 +1,7 @@
-//
 //  Sensors.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 17/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
 
 import Cocoa
+import SwiftUI
 
 public struct Stack_t: KeyValue_p {
     public var key: String
@@ -41,7 +33,7 @@ public class StackWidget: WidgetWrapper {
     private var oneRowWidth: CGFloat = 45
     private var twoRowWidth: CGFloat = 32
     
-    private let orderTableView: OrderTableView = OrderTableView()
+    private let order = StackOrderModel()
     
     private var alignment: NSTextAlignment {
         if let alignmentPair = Alignments.first(where: { $0.key == self.alignmentState }) {
@@ -75,18 +67,7 @@ public class StackWidget: WidgetWrapper {
             self.alignmentState = Store.shared.string(key: "\(self.title)_\(self.type.rawValue)_alignment", defaultValue: self.alignmentState)
         }
         
-        self.orderTableView.getList = { [weak self] in
-            self?.values ?? []
-        }
-        self.orderTableView.setList = { [weak self] newList in
-            guard let self else { return }
-            self.queue.sync {
-                self.values = newList
-            }
-        }
-        self.orderTableView.reorderCallback = { [weak self] in
-            self?.display()
-        }
+        self.order.items = self.values
     }
     
     required init?(coder: NSCoder) {
@@ -257,7 +238,7 @@ public class StackWidget: WidgetWrapper {
             }
             
             if tableNeedsToBeUpdated {
-                self.orderTableView.update()
+                self.order.items = self.queue.sync { self.values }
             }
             self.needsDisplay = true
         })
@@ -266,223 +247,79 @@ public class StackWidget: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        var rows = [
-            PreferencesRow(localizedString("Display mode"), component: self.selectView(
-                action: #selector(self.changeDisplayMode),
-                items: SensorsWidgetMode,
-                selected: self.modeState.rawValue
-            )),
-            PreferencesRow(localizedString("Monospaced font"), component: self.switchView(
-                action: #selector(self.toggleMonospacedFont),
-                state: self.monospacedFontState
-            )),
-            PreferencesRow(localizedString("Alignment"), component: self.selectView(
-                action: #selector(self.toggleAlignment),
-                items: Alignments,
-                selected: self.alignmentState
-            ))
-        ]
-        if self.title != "Clock" {
-            rows.append(PreferencesRow(localizedString("Static width"), component: self.switchView(
-                action: #selector(self.toggleSize),
-                state: self.fixedSizeState
-            )))
-        }
-        view.addArrangedSubview(PreferencesSection(rows))
-        
-        view.addArrangedSubview(self.orderTableView)
-        
-        return view
-    }
-    
-    @objc private func changeDisplayMode(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.queue.sync {
-            self.modeState = StackMode(rawValue: key) ?? .auto
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_mode", value: key)
-        self.display()
-    }
-    
-    @objc private func toggleSize(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.fixedSizeState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_size", value: self.fixedSizeState)
-        self.display()
-    }
-    
-    @objc private func toggleMonospacedFont(_ sender: NSControl) {
-        let state = controlState(sender)
-        self.queue.sync {
-            self.monospacedFontState = state
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_monospacedFont", value: self.monospacedFontState)
-        self.display()
-    }
-    
-    @objc private func toggleAlignment(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        if let newAlignment = Alignments.first(where: { $0.key == key }) {
-            self.queue.sync {
-                self.alignmentState = newAlignment.key
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsPicker("Display mode", key: "\(key)_mode", defaultValue: self.modeState.rawValue, options: .list(SensorsWidgetMode)) { [weak self] in
+                    guard let self else { return }
+                    let mode = StackMode(rawValue: Store.shared.string(key: "\(key)_mode", defaultValue: self.modeState.rawValue)) ?? .auto
+                    self.queue.sync { self.modeState = mode }
+                    self.display()
+                }
+                SettingsToggle("Monospaced font", key: "\(key)_monospacedFont", defaultValue: self.monospacedFontState) { [weak self] in
+                    guard let self else { return }
+                    let state = Store.shared.bool(key: "\(key)_monospacedFont", defaultValue: self.monospacedFontState)
+                    self.queue.sync { self.monospacedFontState = state }
+                    self.display()
+                }
+                SettingsPicker("Alignment", key: "\(key)_alignment", defaultValue: self.alignmentState, options: .list(Alignments)) { [weak self] in
+                    guard let self else { return }
+                    let alignment = Store.shared.string(key: "\(key)_alignment", defaultValue: self.alignmentState)
+                    self.queue.sync { self.alignmentState = alignment }
+                    self.display()
+                }
+                if self.title != "Clock" {
+                    SettingsToggle("Static width", key: "\(key)_size", defaultValue: self.fixedSizeState) { [weak self] in
+                        guard let self else { return }
+                        let state = Store.shared.bool(key: "\(key)_size", defaultValue: self.fixedSizeState)
+                        self.queue.sync { self.fixedSizeState = state }
+                        self.display()
+                    }
+                }
             }
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_alignment", value: key)
+            StackOrderSettings(model: self.order) { [weak self] from, to in self?.move(from, to) }
+        })
+    }
+
+    // Swaps two values in the widget's order and remembers the new order.
+    private func move(_ from: Int, _ to: Int) {
+        var list = self.queue.sync { self.values }
+        guard list.indices.contains(from), list.indices.contains(to) else { return }
+        list.swapAt(from, to)
+        for i in list.indices { list[i].index = i }
+        self.queue.sync { self.values = list }
+        self.order.items = list
         self.display()
     }
 }
 
-private class OrderTableView: NSView, NSTableViewDelegate, NSTableViewDataSource {
-    private let scrollView = NSScrollView()
-    private let tableView = NSTableView()
-    private var dragDropType = NSPasteboard.PasteboardType(rawValue: "\(Bundle.main.bundleIdentifier!).sensors-row")
-    
-    fileprivate var reorderCallback: () -> Void = {}
-    fileprivate var getList: () -> [Stack_t] = { [] }
-    fileprivate var setList: ([Stack_t]) -> Void = { _ in }
-    
-    init() {
-        super.init(frame: NSRect.zero)
-        
-        self.wantsLayer = true
-        self.layer?.cornerRadius = 3
-        
-        self.scrollView.translatesAutoresizingMaskIntoConstraints = false
-        self.scrollView.documentView = self.tableView
-        self.scrollView.hasHorizontalScroller = false
-        self.scrollView.hasVerticalScroller = true
-        self.scrollView.autohidesScrollers = true
-        self.scrollView.backgroundColor = NSColor.clear
-        self.scrollView.drawsBackground = true
-        
-        self.tableView.frame = self.scrollView.bounds
-        self.tableView.delegate = self
-        self.tableView.dataSource = self
-        self.tableView.headerView = nil
-        self.tableView.backgroundColor = NSColor.clear
-        self.tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
-        self.tableView.registerForDraggedTypes([self.dragDropType])
-        self.tableView.gridColor = .gridColor
-        self.tableView.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
-        self.tableView.style = .plain
-        
-        self.tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier(rawValue: "name")))
-        
-        self.addSubview(self.scrollView)
-        
-        NSLayoutConstraint.activate([
-            self.scrollView.leftAnchor.constraint(equalTo: self.leftAnchor),
-            self.scrollView.rightAnchor.constraint(equalTo: self.rightAnchor),
-            self.scrollView.topAnchor.constraint(equalTo: self.topAnchor),
-            self.scrollView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
-            
-            self.heightAnchor.constraint(equalToConstant: 120)
-        ])
-    }
-    
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-    
-    fileprivate func update() {
-        self.tableView.reloadData()
-    }
-    
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        return self.getList().count
-    }
-    
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let list = self.getList()
-        if !list.indices.contains(row) { return nil }
-        let item = list[row]
-        
-        let text: NSTextField = NSTextField()
-        text.drawsBackground = false
-        text.isBordered = false
-        text.isEditable = false
-        text.isSelectable = false
-        text.translatesAutoresizingMaskIntoConstraints = false
-        text.identifier = NSUserInterfaceItemIdentifier(item.key)
-        
-        switch tableColumn?.identifier.rawValue {
-        case "name": text.stringValue = item.label ?? item.key
-        default: break
-        }
-        
-        text.sizeToFit()
-        
-        let cell = NSTableCellView()
-        cell.addSubview(text)
-        
-        NSLayoutConstraint.activate([
-            text.widthAnchor.constraint(equalTo: cell.widthAnchor),
-            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
-        ])
-        
-        return cell
-    }
-    
-    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        let item = NSPasteboardItem()
-        item.setString(String(row), forType: self.dragDropType)
-        return item
-    }
-    
-    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        if dropOperation == .above {
-            return .move
-        }
-        return []
-    }
-    
-    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-        var oldIndexes = [Int]()
-        info.enumerateDraggingItems(options: [], for: tableView, classes: [NSPasteboardItem.self], searchOptions: [:]) { dragItem, _, _ in
-            if let str = (dragItem.item as! NSPasteboardItem).string(forType: self.dragDropType), let index = Int(str) {
-                oldIndexes.append(index)
+// The values the widget shows, in order; updated when the set of values changes.
+@Observable
+final class StackOrderModel {
+    var items: [Stack_t] = []
+}
+
+private struct StackOrderSettings: View {
+    let model: StackOrderModel
+    let move: (Int, Int) -> Void
+
+    var body: some View {
+        if !self.model.items.isEmpty {
+            SettingsSection("Order") {
+                ForEach(Array(self.model.items.enumerated()), id: \.element.key) { index, item in
+                    HStack(spacing: 8) {
+                        Text(item.label ?? item.key).lineLimit(1)
+                        Spacer()
+                        Button { self.move(index, index - 1) } label: { Image(systemName: "chevron.up") }
+                            .buttonStyle(.plain).disabled(index == 0)
+                        Button { self.move(index, index + 1) } label: { Image(systemName: "chevron.down") }
+                            .buttonStyle(.plain).disabled(index == self.model.items.count - 1)
+                    }
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 30)
+                }
             }
         }
-        
-        var list = self.getList()
-        var oldIndexOffset = 0
-        var newIndexOffset = 0
-        
-        tableView.beginUpdates()
-        for oldIndex in oldIndexes {
-            let currentIdx: Int
-            let newIdx: Int
-            
-            if oldIndex < row {
-                currentIdx = oldIndex + oldIndexOffset
-                newIdx = row - 1
-                oldIndexOffset -= 1
-            } else {
-                currentIdx = oldIndex
-                newIdx = row + newIndexOffset
-                newIndexOffset += 1
-            }
-            
-            if list.indices.contains(currentIdx) && list.indices.contains(newIdx) {
-                list.insert(list.remove(at: currentIdx), at: newIdx)
-            }
-        }
-        for i in list.indices {
-            list[i].index = i
-        }
-        self.setList(list)
-        self.reorderCallback()
-        tableView.reloadData()
-        tableView.endUpdates()
-        
-        return true
     }
 }

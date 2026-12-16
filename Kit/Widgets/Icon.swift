@@ -1,15 +1,5 @@
-//
-//  Icon.swift
-//  Stats
-//
-//  Created by Serhiy Mytrovtsiy on 05/10/2026.
-//  Using Swift 6.0.
-//  Running on macOS 27.0.
-//
-//  Copyright © 2026 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class IconWidget: WidgetWrapper {
     private let fanAnimation: Bool
@@ -84,21 +74,15 @@ public class IconWidget: WidgetWrapper {
     
     public override func settings() -> NSView {
         guard self.fanAnimation else { return NSView() }
-        let view = SettingsContainerView()
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Animate icon"), component: self.switchView(
-                action: #selector(self.toggleAnimation),
-                state: self.animationState
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleAnimation(_ sender: NSControl) {
-        self.animationState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_animation", value: self.animationState)
-        self.updateAnimation()
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsToggle("Animate icon", key: "\(key)_animation", defaultValue: self.animationState) { [weak self] in
+                    guard let self else { return }
+                    self.animationState = Store.shared.bool(key: "\(key)_animation", defaultValue: self.animationState)
+                    self.updateAnimation()
+                }
+            }
+        })
     }
 }

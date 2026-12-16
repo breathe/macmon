@@ -1,15 +1,5 @@
-//
-//  Mini.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 10/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class Mini: WidgetWrapper {
     private var labelState: Bool = true
@@ -26,8 +16,17 @@ public class Mini: WidgetWrapper {
     private var defaultLabel: String
     private var _label: String
     
-    private var width: CGFloat {
-        (self.labelState ? 31 : 36) + (2*Constants.Widget.margin.x)
+    // Fits the label and a two-digit value ("00%" in fixed-width digits), growing only while the
+    // value shows 100: the old fixed 31-36 pt left most short values' space empty and spread the
+    // menu bar out. Digits are fixed-width so the width doesn't move as the value changes.
+    private func fittedWidth(value: Double, label: String, suffix: String) -> CGFloat {
+        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: self.labelState ? 12 : 14, weight: .regular)
+        let widest = Int(value.rounded(toPlaces: 2) * 100) >= 100 ? "100" : "00"
+        var width = ((widest + suffix) as NSString).size(withAttributes: [.font: valueFont]).width
+        if self.labelState {
+            width = max(width, (label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 7, weight: .light)]).width)
+        }
+        return ceil(width) + 1 + (2*Constants.Widget.margin.x)
     }
     
     private var alignment: NSTextAlignment {
@@ -106,6 +105,7 @@ public class Mini: WidgetWrapper {
         }
         
         let valueSize: CGFloat = self.labelState ? 12 : 14
+        let width = self.fittedWidth(value: value, label: label, suffix: suffix)
         var origin: CGPoint = CGPoint(x: Constants.Widget.margin.x, y: (Constants.Widget.height-valueSize)/2)
         let style = NSMutableParagraphStyle()
         style.alignment = self.labelState ? self.alignment : .center
@@ -119,7 +119,7 @@ public class Mini: WidgetWrapper {
                 NSAttributedString.Key.foregroundColor: self.isDarkMode ? NSColor.white : NSColor.textColor,
                 NSAttributedString.Key.paragraphStyle: style
             ]
-            let rect = CGRect(x: origin.x, y: 12, width: self.width - (Constants.Widget.margin.x*2), height: 7)
+            let rect = CGRect(x: origin.x, y: 12, width: width - (Constants.Widget.margin.x*2), height: 7)
             let str = NSAttributedString.init(string: label, attributes: stringAttributes)
             str.draw(with: rect)
             
@@ -136,22 +136,29 @@ public class Mini: WidgetWrapper {
         }
         
         let stringAttributes = [
-            NSAttributedString.Key.font: NSFont.systemFont(ofSize: valueSize, weight: .regular),
+            NSAttributedString.Key.font: NSFont.monospacedDigitSystemFont(ofSize: valueSize, weight: .regular),
             NSAttributedString.Key.foregroundColor: color,
             NSAttributedString.Key.paragraphStyle: style
         ]
-        let rect = CGRect(x: origin.x, y: origin.y, width: self.width - (Constants.Widget.margin.x*2), height: valueSize+1)
+        let rect = CGRect(x: origin.x, y: origin.y, width: width - (Constants.Widget.margin.x*2), height: valueSize+1)
         let str = NSAttributedString.init(string: "\(Int(value.rounded(toPlaces: 2) * 100))\(suffix)", attributes: stringAttributes)
         str.draw(with: rect)
         
-        self.setWidth(self.width)
+        self.setWidth(width)
     }
     
+    // Redraws only when what the widget shows changes: the whole percent it prints and the color
+    // zone it is in. A redraw is a Core Animation commit to the window server, the largest part
+    // of macmon's cost at rest, and most readings print the same number as the last.
     public func setValue(_ newValue: Double) {
         let updated = self.queue.sync { () -> Bool in
-            guard self._value != newValue else { return false }
+            let zones = self._colorZones
+            func shown(_ value: Double) -> (Int, Int) {
+                (Int(value.rounded(toPlaces: 2) * 100), value < zones.orange ? 0 : value < zones.red ? 1 : 2)
+            }
+            let changed = shown(self._value) != shown(newValue)
             self._value = newValue
-            return true
+            return changed
         }
         guard updated else { return }
         DispatchQueue.main.async(execute: {
@@ -214,47 +221,25 @@ public class Mini: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Label"), component: self.switchView(
-                action: #selector(self.toggleLabel),
-                state: self.labelState
-            )),
-            PreferencesRow(localizedString("Color"), component: self.colorSelectView(
-                action: #selector(self.toggleColor),
-                items: self.colors,
-                selected: self.colorState.key
-            )),
-            PreferencesRow(localizedString("Alignment"), component: self.selectView(
-                action: #selector(self.toggleAlignment),
-                items: Alignments,
-                selected: self.alignmentState
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.colorState = SColor.fromString(key, defaultValue: self.colorState)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_color", value: self.colorState.key)
-        self.display()
-    }
-    
-    @objc private func toggleLabel(_ sender: NSControl) {
-        self.labelState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_label", value: self.labelState)
-        self.display()
-    }
-    
-    @objc private func toggleAlignment(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        if let newAlignment = Alignments.first(where: { $0.key == key }) {
-            self.alignmentState = newAlignment.key
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_alignment", value: key)
-        self.display()
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsToggle("Label", key: "\(key)_label", defaultValue: self.labelState) { [weak self] in
+                    guard let self else { return }
+                    self.labelState = Store.shared.bool(key: "\(key)_label", defaultValue: self.labelState)
+                    self.display()
+                }
+                SettingsColorPicker("Color", key: "\(key)_color", defaultValue: self.colorState, options: self.colors) { [weak self] in
+                    guard let self else { return }
+                    self.colorState = SColor.fromString(Store.shared.string(key: "\(key)_color", defaultValue: self.colorState.key), defaultValue: self.colorState)
+                    self.display()
+                }
+                SettingsPicker("Alignment", key: "\(key)_alignment", defaultValue: self.alignmentState, options: .list(Alignments)) { [weak self] in
+                    guard let self else { return }
+                    self.alignmentState = Store.shared.string(key: "\(key)_alignment", defaultValue: self.alignmentState)
+                    self.display()
+                }
+            }
+        })
     }
 }

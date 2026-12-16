@@ -1,14 +1,3 @@
-//
-//  types.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 10/04/2021.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2021 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 
 public struct DoubleValue {
@@ -78,15 +67,7 @@ public let CombinedModulesSpacings: [KeyValue_t] = [
     KeyValue_t(key: "8", value: "8", additional: 8)
 ]
 
-public let PublicIPAddressRefreshIntervals: [KeyValue_t] = [
-    KeyValue_t(key: "never", value: "Never"),
-    KeyValue_t(key: "separator", value: "separator"),
-    KeyValue_t(key: "hour", value: "Every hour"),
-    KeyValue_t(key: "12", value: "Every 12 hours"),
-    KeyValue_t(key: "24", value: "Every 24 hours")
-]
-
-public enum DataSizeBase: String {
+nonisolated public enum DataSizeBase: String, Sendable {
     case bit
     case byte
 }
@@ -95,7 +76,7 @@ public let SpeedBase: [KeyValue_t] = [
     KeyValue_t(key: "byte", value: "Byte", additional: DataSizeBase.byte)
 ]
 
-public let NetworkSpeedUnitAuto = "auto"
+nonisolated public let NetworkSpeedUnitAuto = "auto"
 public let NetworkSpeedUnits: [KeyValue_t] = [
     KeyValue_t(key: NetworkSpeedUnitAuto, value: "Auto"),
     KeyValue_t(key: SizeUnit.KB.key, value: "KB/Kb"),
@@ -108,14 +89,13 @@ public func networkSpeedUnit(from key: String) -> KeyValue_t {
     NetworkSpeedUnits.first(where: { $0.key.lowercased() == key.lowercased() }) ?? NetworkSpeedUnits[0]
 }
 
-public func networkSpeedSizeUnit(from key: String) -> SizeUnit? {
-    let unit = networkSpeedUnit(from: key)
-    return unit.key == NetworkSpeedUnitAuto ? nil : SizeUnit.fromString(unit.key)
+// A fixed unit chosen in NetworkSpeedUnits, or nil for "auto" (and anything unrecognized).
+nonisolated public func networkSpeedSizeUnit(from key: String) -> SizeUnit? {
+    [SizeUnit.KB, .MB, .GB, .TB].first { $0.key.lowercased() == key.lowercased() }
 }
 
-public func networkSpeedPrefix(from key: String) -> String? {
-    let unit = networkSpeedUnit(from: key)
-    return unit.key == NetworkSpeedUnitAuto ? nil : String(unit.key.prefix(1))
+nonisolated public func networkSpeedPrefix(from key: String) -> String? {
+    networkSpeedSizeUnit(from: key).map { String($0.key.prefix(1)) }
 }
 
 internal enum StackMode: String {
@@ -295,7 +275,7 @@ internal class MonochromeColor {
 
 public typealias colorZones = (orange: Double, red: Double)
 
-public extension Notification.Name {
+nonisolated public extension Notification.Name {
     static let toggleSettings = Notification.Name("toggleSettings")
     static let toggleModule = Notification.Name("toggleModule")
     static let togglePopup = Notification.Name("togglePopup")
@@ -304,16 +284,12 @@ public extension Notification.Name {
     static let togglePreview = Notification.Name("togglePreview")
     static let openModuleSettings = Notification.Name("openModuleSettings")
     static let clickInSettings = Notification.Name("clickInSettings")
-    static let refreshPublicIP = Notification.Name("refreshPublicIP")
     static let resetTotalNetworkUsage = Notification.Name("resetTotalNetworkUsage")
-    static let syncFansControl = Notification.Name("syncFansControl")
-    static let checkFanModes = Notification.Name("checkFanModes")
-    static let fanHelperState = Notification.Name("fanHelperState")
+    static let helperState = Notification.Name("helperState")
     static let toggleOneView = Notification.Name("toggleOneView")
     static let widgetRearrange = Notification.Name("widgetRearrange")
     static let moduleRearrange = Notification.Name("moduleRearrange")
     static let pause = Notification.Name("pause")
-    static let toggleFanControl = Notification.Name("toggleFanControl")
     static let combinedModulesPopup = Notification.Name("combinedModulesPopup")
     static let remoteLoginSuccess = Notification.Name("remoteLoginSuccess")
     static let remoteState = Notification.Name("remoteState")
@@ -322,9 +298,6 @@ public extension Notification.Name {
     static let openWindow = Notification.Name("openWindow")
 }
 
-public var isARM: Bool {
-    SystemKit.shared.device.platform != .intel
-}
 
 public let notificationLevels: [KeyValue_t] = [
     KeyValue_t(key: "", value: "Disabled"),
@@ -397,7 +370,7 @@ public var LineChartHistory: [KeyValue_p] = [
     KeyValue_t(key: "600", value: "10 minutes")
 ]
 
-public struct SizeUnit: KeyValue_p, Equatable {
+nonisolated public struct SizeUnit: KeyValue_p, Equatable, Sendable {
     public let key: String
     public let value: String
     
@@ -406,7 +379,7 @@ public struct SizeUnit: KeyValue_p, Equatable {
     }
 }
 
-extension SizeUnit: CaseIterable {
+nonisolated extension SizeUnit: CaseIterable {
     public static var byte: SizeUnit { return SizeUnit(key: "byte", value: "Bytes") }
     public static var KB: SizeUnit { return SizeUnit(key: "KB", value: "KB") }
     public static var MB: SizeUnit { return SizeUnit(key: "MB", value: "MB") }
@@ -437,7 +410,7 @@ extension SizeUnit: CaseIterable {
     }
 }
 
-public enum RAMPressure: String, Codable {
+nonisolated public enum RAMPressure: String, Codable, Sendable {
     case normal
     case warning
     case critical
@@ -474,18 +447,6 @@ public enum RAMPressure: String, Codable {
             self = .normal
         }
     }
-}
-
-public struct TokenResponse: Codable {
-    public let access_token: String
-    public let refresh_token: String
-}
-
-public struct DeviceResponse: Codable {
-    public let device_code: String
-    public let user_code: String
-    public let verification_uri_complete: URL
-    public let interval: Int?
 }
 
 public enum CombinedModulesWidget: String {

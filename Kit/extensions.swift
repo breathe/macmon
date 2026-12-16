@@ -1,18 +1,8 @@
-//
-//  extensions.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 10/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Carbon
 
-internal final class RegexCache {
+// Guarded by `lock`.
+nonisolated internal final class RegexCache: @unchecked Sendable {
     static let shared = RegexCache()
     
     private var cache: [String: NSRegularExpression] = [:]
@@ -36,7 +26,8 @@ internal final class RegexCache {
     }
 }
 
-internal final class FormatterCache {
+// Guarded by `lock`.
+nonisolated internal final class FormatterCache: @unchecked Sendable {
     static let shared = FormatterCache()
     
     private var byteCount: [ByteCountFormatter.CountStyle: ByteCountFormatter] = [:]
@@ -166,7 +157,7 @@ public final class ProcessIconCache {
     }
 }
 
-extension String: @retroactive LocalizedError {
+nonisolated extension String: @retroactive LocalizedError {
     public var errorDescription: String? { return self }
     
     public var digits: String {
@@ -229,8 +220,7 @@ extension String: @retroactive LocalizedError {
             buf.removeLast()
         }
         
-        buf.append(0)
-        return String(cString: buf)
+        return String(decoding: buf, as: UTF8.self)
     }
     
     public func matches(_ regex: String) -> Bool {
@@ -250,7 +240,7 @@ extension String: @retroactive LocalizedError {
     }
 }
 
-public extension Double {
+nonisolated public extension Double {
     func roundTo(decimalPlaces: Int) -> String {
         return NSString(format: "%.\(decimalPlaces)f" as NSString, self) as String
     }
@@ -375,51 +365,9 @@ public extension NSView {
         }
     }
     
-    func selectView(action: Selector, items: [KeyValue_p], selected: String) -> NSPopUpButton {
-        let select: NSPopUpButton = NSPopUpButton(frame: NSRect(x: 0, y: 4, width: 50, height: 28))
-        select.target = self
-        select.action = action
-        
-        let menu = NSMenu()
-        items.forEach { (item) in
-            if item.key.contains("separator") {
-                menu.addItem(NSMenuItem.separator())
-            } else {
-                let interfaceMenu = NSMenuItem(title: localizedString(item.value), action: nil, keyEquivalent: "")
-                interfaceMenu.representedObject = item.key
-                menu.addItem(interfaceMenu)
-                if selected == item.key {
-                    interfaceMenu.state = .on
-                }
-            }
-        }
-        select.menu = menu
-        
-        return select
-    }
     
-    func colorSelectView(action: Selector, items: [SColor], selected: String) -> NSView {
-        return SColorSelectView(target: self, action: action, items: items, selected: selected)
-    }
     
-    func switchView(action: Selector, state: Bool) -> NSSwitch {
-        let s = NSSwitch()
-        s.heightAnchor.constraint(equalToConstant: 25).isActive = true
-        s.controlSize = .mini
-        s.state = state ? .on : .off
-        s.action = action
-        s.target = self
-        return s
-    }
     
-    func buttonView(_ action: Selector, text: String) -> NSButton {
-        let button = NSButton()
-        button.title = text
-        button.contentTintColor = .labelColor
-        button.action = action
-        button.target = self
-        return button
-    }
     
     func buttonIconView(_ action: Selector, icon: NSImage, height: CGFloat = 22) -> NSButton {
         let button = NSButton()
@@ -765,13 +713,13 @@ extension NSTextView {
     }
 }
 
-public extension Data {
+nonisolated public extension Data {
     var socketAddress: sockaddr {
         return self.withUnsafeBytes { $0.load(as: sockaddr.self) }
     }
 }
 
-public extension Date {
+nonisolated public extension Date {
     func convertToTimeZone(_ timeZone: TimeZone) -> Date {
         return self.addingTimeInterval(TimeInterval(timeZone.secondsFromGMT(for: self) - TimeZone.current.secondsFromGMT(for: self)))
     }
@@ -781,7 +729,7 @@ public extension Date {
     }
 }
 
-public extension TimeZone {
+nonisolated public extension TimeZone {
     init(from: String) {
         if let tz = TimeZone(identifier: from) {
             self = tz
@@ -819,7 +767,7 @@ public extension TimeZone {
     }
 }
 
-extension CGFloat {
+nonisolated extension CGFloat {
     func roundedUpToNearestTen() -> CGFloat {
         return ceil(self / 10) * 10
     }
@@ -876,7 +824,7 @@ public class KeyboardShartcutView: NSStackView {
         fatalError("init(coder:) has not been implemented")
     }
     
-    deinit {
+    isolated deinit {
         if let monitor = self.monitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -884,7 +832,7 @@ public class KeyboardShartcutView: NSStackView {
     
     @objc private func startListening() {
         if self.modifierKeys == nil {
-            guard AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) else { return }
+            guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) else { return }
         }
         if let btn = self.stopButton {
             self.startButton?.removeFromSuperview()

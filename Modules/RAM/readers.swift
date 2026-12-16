@@ -1,19 +1,10 @@
-//
-//  readers.swift
-//  Memory
-//
-//  Created by Serhiy Mytrovtsiy on 12/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 
-internal class UsageReader: Reader<RAM_Usage> {
-    public var totalSize: Double = 0
+// `totalSize` is written once in setup(); read() only reads it.
+nonisolated internal final class UsageReader: Reader<RAM_Usage>, @unchecked Sendable {
+    public private(set) var totalSize: Double = 0
+    private static let pageSize = Double(getpagesize())
     
     public override func setup() {
         var stats = host_basic_info()
@@ -45,13 +36,13 @@ internal class UsageReader: Reader<RAM_Usage> {
         }
         
         if result == KERN_SUCCESS {
-            let active = Double(stats.active_count) * Double(vm_page_size)
-            let speculative = Double(stats.speculative_count) * Double(vm_page_size)
-            let inactive = Double(stats.inactive_count) * Double(vm_page_size)
-            let wired = Double(stats.wire_count) * Double(vm_page_size)
-            let compressed = Double(stats.compressor_page_count) * Double(vm_page_size)
-            let purgeable = Double(stats.purgeable_count) * Double(vm_page_size)
-            let external = Double(stats.external_page_count) * Double(vm_page_size)
+            let active = Double(stats.active_count) * UsageReader.pageSize
+            let speculative = Double(stats.speculative_count) * UsageReader.pageSize
+            let inactive = Double(stats.inactive_count) * UsageReader.pageSize
+            let wired = Double(stats.wire_count) * UsageReader.pageSize
+            let compressed = Double(stats.compressor_page_count) * UsageReader.pageSize
+            let purgeable = Double(stats.purgeable_count) * UsageReader.pageSize
+            let external = Double(stats.external_page_count) * UsageReader.pageSize
             let swapins = Int64(stats.swapins)
             let swapouts = Int64(stats.swapouts)
             
@@ -111,18 +102,18 @@ internal class UsageReader: Reader<RAM_Usage> {
     }
 }
 
-public class ProcessReader: Reader<[TopProcess]> {
+// Top processes by memory (physical footprint, as Activity Monitor shows it), from the kernel
+// ledger, which covers every process without root. Optionally grouped under the responsible app.
+nonisolated public final class ProcessReader: Reader<[TopProcess]>, @unchecked Sendable {
     private let title: String = "RAM"
     
     private var numberOfProcesses: Int {
-        get { Store.shared.int(key: "\(self.title)_processes", defaultValue: 8) }
+        Store.shared.int(key: "\(self.title)_processes", defaultValue: 8)
     }
     
-    private var combinedProcesses: Bool{
-        get { Store.shared.bool(key: "\(self.title)_combinedProcesses", defaultValue: false) }
+    private var combinedProcesses: Bool {
+        Store.shared.bool(key: "\(self.title)_combinedProcesses", defaultValue: false)
     }
-    
-    private typealias dynGetResponsiblePidFuncType = @convention(c) (CInt) -> CInt
     
     public override func setup() {
         self.popup = true
@@ -131,157 +122,37 @@ public class ProcessReader: Reader<[TopProcess]> {
     }
     
     public override func read() {
-        if self.numberOfProcesses == 0 {
+        let limit = self.numberOfProcesses
+        guard limit > 0 else { return }
+        guard let stats = ProcessLedger.processStats() else {
+            self.callback([])
             return
         }
         
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/top")
+        var processes = stats.map { TopProcess(pid: Int($0.pid), name: $0.name, usage: Double($0.memory)) }
         if self.combinedProcesses {
-            task.arguments = ["-l", "1", "-o", "mem", "-stats", "pid,command,mem"]
-        } else {
-            task.arguments = ["-l", "1", "-o", "mem", "-n", "\(self.numberOfProcesses)", "-stats", "pid,command,mem"]
-        }
-        
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        
-        defer {
-            outputPipe.fileHandleForReading.closeFile()
-            errorPipe.fileHandleForReading.closeFile()
-        }
-        
-        task.standardOutput = outputPipe
-        task.standardError = errorPipe
-        
-        do {
-            try task.run()
-        } catch let err {
-            error("top(): \(err.localizedDescription)", log: self.log)
-            return
-        }
-        
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        // swiftlint:disable:next optional_data_string_conversion
-        let output = String(decoding: outputData, as: UTF8.self)
-        _ = String(data: errorData, encoding: .utf8)
-        guard !output.isEmpty else { return }
-        
-        var processes: [TopProcess] = []
-        output.enumerateLines { (line, _) in
-            if line.matches("^\\d+\\** +.* +\\d+[A-Z]*\\+?\\-? *$") {
-                processes.append(ProcessReader.parseProcess(line))
+            let names = Dictionary(stats.map { (Int($0.pid), $0.name) }, uniquingKeysWith: { first, _ in first })
+            processes = Dictionary(grouping: processes) { ProcessReader.responsiblePid($0.pid) }.map { pid, members in
+                TopProcess(pid: pid, name: names[pid] ?? members[0].name, usage: members.reduce(0) { $0 + $1.usage })
             }
         }
-        
-        if !self.combinedProcesses {
-            self.callback(processes)
-            return
-        }
-        
-        var processGroups: [String: [TopProcess]] = [:]
-        for process in processes {
-            let responsiblePid = ProcessReader.getResponsiblePid(process.pid)
-            let groupKey = "\(responsiblePid)"
-            
-            if processGroups[groupKey] != nil {
-                processGroups[groupKey]!.append(process)
-            } else {
-                processGroups[groupKey] = [process]
-            }
-        }
-        
-        var result: [TopProcess] = []
-        for (_, processes) in processGroups {
-            let totalUsage = processes.reduce(0) { $0 + $1.usage }
-            let firstProcess = processes.first!
-            let name: String
-            
-            if let app = NSRunningApplication(processIdentifier: pid_t(ProcessReader.getResponsiblePid(firstProcess.pid))),
-               let appName = app.localizedName {
-                name = appName
-            } else {
-                name = firstProcess.name
-            }
-            
-            result.append(TopProcess(
-                pid: ProcessReader.getResponsiblePid(firstProcess.pid),
-                name: name,
-                usage: totalUsage
-            ))
-        }
-        
-        result.sort { $0.usage > $1.usage }
-        self.callback(Array(result.prefix(self.numberOfProcesses)))
+        self.callback(Array(processes.sorted { $0.usage > $1.usage }.prefix(limit)))
     }
     
-    private static let dynGetResponsiblePidFunc: UnsafeMutableRawPointer? = {
-        let result = dlsym(UnsafeMutableRawPointer(bitPattern: -1), "responsibility_get_pid_responsible_for_pid")
-        if result == nil {
-            error("Error loading responsibility_get_pid_responsible_for_pid")
+    private typealias ResponsiblePidFunction = @convention(c) (CInt) -> CInt
+    
+    // responsibility_get_pid_responsible_for_pid is private libSystem API, looked up at runtime.
+    private static let responsiblePidFunction: ResponsiblePidFunction? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -1), "responsibility_get_pid_responsible_for_pid") else {
+            error("responsibility_get_pid_responsible_for_pid is unavailable")
+            return nil
         }
-        return result
+        return unsafeBitCast(symbol, to: ResponsiblePidFunction.self)
     }()
     
-    static func getResponsiblePid(_ childPid: Int) -> Int {
-        guard ProcessReader.dynGetResponsiblePidFunc != nil else {
-            return childPid
-        }
-        let responsiblePid = unsafeBitCast(ProcessReader.dynGetResponsiblePidFunc, to: dynGetResponsiblePidFuncType.self)(CInt(childPid))
-        guard responsiblePid != -1 else {
-            return childPid
-        }
-        return Int(responsiblePid)
-    }
-    
-    static public func parseProcess(_ raw: String) -> TopProcess {
-        var str = raw.trimmingCharacters(in: .whitespaces)
-        let pidString = str.find(pattern: "^\\d+")
-        
-        if let range = str.range(of: pidString) {
-            str = str.replacingCharacters(in: range, with: "")
-        }
-        
-        var arr = str.split(separator: " ")
-        if arr.first == "*" {
-            arr.removeFirst()
-        }
-        
-        var usageString = str.suffix(6)
-        if let lastElement = arr.last {
-            usageString = lastElement
-            arr.removeLast()
-        }
-        
-        var command = arr.joined(separator: " ")
-            .replacingOccurrences(of: pidString, with: "")
-            .trimmingCharacters(in: .whitespaces)
-            
-        if let regex = try? NSRegularExpression(pattern: " (\\+|\\-)*$", options: .caseInsensitive) {
-            command = regex.stringByReplacingMatches(in: command, options: [], range: NSRange(location: 0, length: command.count), withTemplate: "")
-        }
-        
-        let pid = Int(pidString.filter("01234567890.".contains)) ?? 0
-        var usage = Double(usageString.filter("01234567890.".contains)) ?? 0
-        if usageString.last == "G" {
-            usage *= 1024 // apply gigabyte multiplier
-        } else if usageString.last == "K" {
-            usage /= 1024 // apply kilobyte divider
-        } else if usageString.last == "M" && usageString.count == 5 {
-            usage /= 1024
-            usage *= 1000
-        }
-        
-        var name: String = command
-        if let app = NSRunningApplication(processIdentifier: pid_t(pid)), let n = app.localizedName {
-            name = n
-        }
-        
-        if command.contains("com.apple.Virtua") && name.contains("Docker") {
-            name = "Docker"
-        }
-        
-        return TopProcess(pid: pid, name: name, usage: usage * Double(1000 * 1000))
+    static func responsiblePid(_ pid: Int) -> Int {
+        guard let function = ProcessReader.responsiblePidFunction else { return pid }
+        let responsible = function(CInt(pid))
+        return responsible == -1 ? pid : Int(responsible)
     }
 }

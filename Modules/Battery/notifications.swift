@@ -1,52 +1,21 @@
-//
-//  notifications.swift
-//  Battery
-//
-//  Created by Serhiy Mytrovtsiy on 17/12/2023
-//  Using Swift 5.0
-//  Running on macOS 14.2
-//
-//  Copyright © 2023 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import Kit
 
 class Notifications: NotificationsWrapper {
-    private let lowID: String = "low"
-    private let highID: String = "high"
-    private var lowLevel: String = ""
-    private var highLevel: String = ""
+    private let lowID = "low"
+    private let highID = "high"
+    
+    // Stored as a fraction ("0.2"), or "" for off.
+    private var lowLevel: Double? { Double(Store.shared.string(key: "\(self.module)_notifications_low", defaultValue: "")) }
+    private var highLevel: Double? { Double(Store.shared.string(key: "\(self.module)_notifications_high", defaultValue: "")) }
     
     public init(_ module: ModuleType) {
         super.init(module, [self.lowID, self.highID])
-        
-        if Store.shared.exist(key: "\(self.module)_lowLevelNotification") {
-            let value = Store.shared.string(key: "\(self.module)_lowLevelNotification", defaultValue: self.lowID)
-            Store.shared.set(key: "\(self.module)_notifications_low", value: value)
-            Store.shared.remove("\(self.module)_lowLevelNotification")
-        }
-        if Store.shared.exist(key: "\(self.module)_highLevelNotification") {
-            let value = Store.shared.string(key: "\(self.module)_highLevelNotification", defaultValue: self.highLevel)
-            Store.shared.set(key: "\(self.module)_notifications_high", value: value)
-            Store.shared.remove("\(self.module)_highLevelNotification")
-        }
-        
-        self.lowLevel = Store.shared.string(key: "\(self.module)_notifications_low", defaultValue: self.lowLevel)
-        self.highLevel = Store.shared.string(key: "\(self.module)_notifications_high", defaultValue: self.highLevel)
-        
-        self.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Low level notification"), component: self.selectView(
-                action: #selector(self.changeLowLevel),
-                items: notificationLevels,
-                selected: self.lowLevel
-            )),
-            PreferencesRow(localizedString("High level notification"), component: self.selectView(
-                action: #selector(self.changeHighLevel),
-                items: notificationLevels,
-                selected: self.highLevel
-            ))
-        ]))
+        self.setContent(SettingsSection {
+            SettingsPicker("Low level notification", key: "\(self.module)_notifications_low", defaultValue: "", options: .list(notificationLevels))
+            SettingsPicker("High level notification", key: "\(self.module)_notifications_high", defaultValue: "", options: .list(notificationLevels))
+        })
     }
     
     required init?(coder: NSCoder) {
@@ -57,36 +26,23 @@ class Notifications: NotificationsWrapper {
         if value.isCharging || !value.isBatteryPowered {
             self.hideNotification(self.lowID)
         }
-        if let threshold = Double(self.lowLevel), !value.isCharging {
-            let title = localizedString("Low battery")
-            var subtitle = localizedString("Battery remaining", "\(Int(value.level*100))")
+        if let threshold = self.lowLevel, !value.isCharging {
+            var subtitle = localizedString("Battery remaining", "\(Int(value.level * 100))")
             if value.timeToEmpty > 0 {
-                subtitle += " (\(Double(value.timeToEmpty*60).printSecondsToHoursMinutesSeconds()))"
+                subtitle += " (\(Double(value.timeToEmpty * 60).printSecondsToHoursMinutesSeconds()))"
             }
-            self.checkDouble(id: self.lowID, value: value.level, threshold: threshold, title: title, subtitle: subtitle, less: true)
+            self.checkDouble(id: self.lowID, value: value.level, threshold: threshold, title: localizedString("Low battery"), subtitle: subtitle, less: true)
         }
         
         if value.isBatteryPowered {
             self.hideNotification(self.highID)
         }
-        if let threshold = Double(self.highLevel), value.isCharging {
-            let title = localizedString("High battery")
-            var subtitle = localizedString("Battery remaining to full charge", "\(Int((1-value.level)*100))")
+        if let threshold = self.highLevel, value.isCharging {
+            var subtitle = localizedString("Battery remaining to full charge", "\(Int((1 - value.level) * 100))")
             if value.timeToCharge > 0 {
-                subtitle += " (\(Double(value.timeToCharge*60).printSecondsToHoursMinutesSeconds()))"
+                subtitle += " (\(Double(value.timeToCharge * 60).printSecondsToHoursMinutesSeconds()))"
             }
-            self.checkDouble(id: self.highID, value: value.level, threshold: threshold, title: title, subtitle: subtitle)
+            self.checkDouble(id: self.highID, value: value.level, threshold: threshold, title: localizedString("High battery"), subtitle: subtitle)
         }
-    }
-    
-    @objc private func changeLowLevel(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.lowLevel = key.isEmpty ? "" : "\(Double(key) ?? 0)"
-        Store.shared.set(key: "\(self.module)_notifications_low", value: self.lowLevel)
-    }
-    @objc private func changeHighLevel(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.highLevel = key.isEmpty ? "" : "\(Double(key) ?? 0)"
-        Store.shared.set(key: "\(self.module)_notifications_high", value: self.highLevel)
     }
 }

@@ -1,11 +1,3 @@
-//
-//  module.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 09/04/2020.
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 
 public struct module_c {
@@ -94,7 +86,7 @@ open class Module {
         get { Store.shared.int(key: "\(self.name)_position", defaultValue: 0) }
         set { Store.shared.set(key: "\(self.name)_position", value: newValue) }
     }
-    public var userDefaults: UserDefaults? = UserDefaults(suiteName: "\(Bundle.main.object(forInfoDictionaryKey: "TeamId") as! String).eu.exelban.Stats.widgets")
+    public var userDefaults: UserDefaults? = UserDefaults(suiteName: "\(Bundle.main.object(forInfoDictionaryKey: "TeamId") as! String).net.breatheoften.macstats.widgets")
     
     public var popupKeyboardShortcut: [UInt16] { self.popupView?.keyboardShortcut ?? [] }
     
@@ -110,6 +102,17 @@ open class Module {
     private var readers: [Reader_p] = []
     private var popupVisible = false
     private var settingsVisible = false
+    private var dashboardVisible = false
+    // Whether one of this module's own views is on screen: its popup, its settings page or the
+    // dashboard with its tile. Modules use it to read expensive details only while they're shown.
+    public var viewsVisible: Bool { self.popupVisible || self.settingsVisible || self.dashboardVisible }
+    // Called on the main actor whenever `viewsVisible` may have changed.
+    open func viewsVisibilityChanged() {}
+    // fork: readers pause while the display sleeps, the screen is locked or the session is switched out
+    private var displayAsleep = false
+    private var screenLocked = false
+    private var sessionInactive = false
+    private var idle: Bool { self.displayAsleep || self.screenLocked || self.sessionInactive }
     
     public var summaryCallback: ((ModuleType, Double?) -> Void)? = nil
     
@@ -158,6 +161,7 @@ open class Module {
         NotificationCenter.default.addObserver(self, selector: #selector(self.listenForPopupToggle), name: .togglePopup, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(self.listenForToggleWidget), name: .toggleWidget, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(self.listenForWindowOpen), name: .openWindow, object: nil)
+        self.observeIdleState()
         
         // swiftlint:disable empty_count
         if self.config.widgetsConfig.count != 0 {
@@ -170,6 +174,55 @@ open class Module {
     
     deinit {
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
+    
+    // MARK: - fork: idle pausing
+    
+    private func observeIdleState() {
+        // The notifications only report changes: read the current state too, or an app launched
+        // while the screen is locked (by a login item, or a script) would run as if in use.
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        self.displayAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        self.screenLocked = (session?["CGSSessionScreenIsLocked"] as? Bool) ?? false
+        self.sessionInactive = (session?[kCGSessionOnConsoleKey as String] as? Bool) == false
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(self.idleStateChanged), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(self.idleStateChanged), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(self.idleStateChanged), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(self.idleStateChanged), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        let distributed = DistributedNotificationCenter.default()
+        distributed.addObserver(self, selector: #selector(self.idleStateChanged), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        distributed.addObserver(self, selector: #selector(self.idleStateChanged), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
+    }
+    
+    @objc private func idleStateChanged(_ notification: Notification) {
+        DispatchQueue.main.async {
+            let wasIdle = self.idle
+            switch notification.name {
+            case NSWorkspace.screensDidSleepNotification: self.displayAsleep = true
+            case NSWorkspace.screensDidWakeNotification: self.displayAsleep = false
+            case NSWorkspace.sessionDidResignActiveNotification: self.sessionInactive = true
+            case NSWorkspace.sessionDidBecomeActiveNotification: self.sessionInactive = false
+            case NSNotification.Name("com.apple.screenIsLocked"): self.screenLocked = true
+            case NSNotification.Name("com.apple.screenIsUnlocked"): self.screenLocked = false
+            default: return
+            }
+            guard self.enabled, wasIdle != self.idle else { return }
+            if self.idle {
+                debug("Pausing readers: display asleep, screen locked or session inactive", log: self.log)
+                self.readers.forEach { $0.pause() }
+            } else {
+                debug("Resuming readers", log: self.log)
+                // restart only what was running: always-on readers, and on-demand ones with a visible consumer
+                self.readers.forEach { reader in
+                    if !(reader.popup || reader.preview || reader.sleep) || self.readerHasVisibleConsumer(reader) {
+                        reader.start()
+                    }
+                }
+            }
+        }
     }
     
     // create the settings window when first opened
@@ -287,12 +340,16 @@ open class Module {
     private func popupVisibilityCallback(_ state: Bool) {
         self.popupVisible = state
         self.updateReaderVisibility()
+        self.viewsVisibilityChanged()
     }
     
     @objc private func listenForWindowOpen(_ notification: Notification) {
         guard let state = notification.userInfo?["state"] as? Bool else { return }
-        self.settingsVisible = state && (notification.userInfo?["module"] as? String == self.config.name)
+        let module = notification.userInfo?["module"] as? String
+        self.settingsVisible = state && module == self.config.name
+        self.dashboardVisible = state && module == "Dashboard"
         self.updateReaderVisibility()
+        self.viewsVisibilityChanged()
     }
     
     private func readerHasVisibleConsumer(_ reader: Reader_p) -> Bool {
@@ -312,7 +369,8 @@ open class Module {
             } else {
                 reader.lock()
             }
-            reader.start()
+            // While idle, readers start when the Mac is in use again (idleStateChanged).
+            if !self.idle { reader.start() }
         }
     }
     
@@ -335,6 +393,22 @@ open class Module {
         }
     }
     
+    // Opens the popup from the module's first widget and pins it (`--open-popup`, which measures
+    // the cost of an open popup: it stays open with no one at the Mac).
+    public func openPinnedPopup() {
+        guard let widget = self.menuBar.widgets.first(where: { $0.isActive }), let window = widget.item.window else {
+            error("--open-popup: \(self.config.name) has no widget in the menu bar")
+            return
+        }
+        NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: [
+            "module": self.config.name,
+            "widget": widget.type,
+            "origin": window.frame.origin,
+            "center": window.frame.width/2
+        ])
+        self.popup?.pin()
+    }
+
     @objc private func listenForPopupToggle(_ notification: Notification) {
         guard let name = notification.userInfo?["module"] as? String,
               let buttonOrigin = notification.userInfo?["origin"] as? CGPoint,

@@ -1,15 +1,7 @@
-//
-//  main.swift
-//  CPU
-//
-//  Created by Serhiy Mytrovtsiy on 09/04/2020.
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 
-public struct CPU_Load: Codable, RemoteType {
+nonisolated public struct CPU_Load: Codable, Sendable {
     public var totalUsage: Double = 0
     var usagePerCore: [Double] = []
     var usageECores: Double? = nil
@@ -19,39 +11,19 @@ public struct CPU_Load: Codable, RemoteType {
     var systemLoad: Double = 0
     var userLoad: Double = 0
     var idleLoad: Double = 0
-    
-    public func remote() -> String? {
-        var string = "1,1,\((self.totalUsage * 10000).rounded() / 10000),\(self.usagePerCore.count)"
-        for c in self.usagePerCore {
-            string += ",\((c * 10000).rounded() / 10000)"
-        }
-        string += "$"
-        return string
-    }
 }
 
-public struct CPU_Frequency: Codable {
+nonisolated public struct CPU_Frequency: Codable, Sendable {
     var value: Double? = nil
     var eCore: Double? = nil
     var pCore: Double? = nil
     var sCore: Double? = nil
 }
 
-public struct CPU_Limit: Codable {
-    var scheduler: Int = 0
-    var cpus: Int = 0
-    var speed: Int = 0
-}
-
-public struct CPU_AverageLoad: Codable, RemoteType {
+nonisolated public struct CPU_AverageLoad: Codable, Sendable {
     var load1: Double = 0
     var load5: Double = 0
     var load15: Double = 0
-    
-    public func remote() -> String? {
-        let string = "1,1,\(self.load1),\(self.load5),\(self.load15)$"
-        return string
-    }
 }
 
 public class CPU: Module {
@@ -65,7 +37,6 @@ public class CPU: Module {
     private var processReader: ProcessReader? = nil
     private var temperatureReader: TemperatureReader? = nil
     private var frequencyReader: FrequencyReader? = nil
-    private var limitReader: LimitReader? = nil
     private var averageLoadReader: AverageLoadReader? = nil
     
     private var usagePerCoreState: Bool {
@@ -155,16 +126,10 @@ public class CPU: Module {
             self?.popupView.temperatureCallback(value)
         }
         
-        #if arch(x86_64)
-        self.limitReader = LimitReader(.CPU, popup: true) { [weak self] value in
-            self?.popupView.limitCallback(value)
-        }
-        #else
         self.frequencyReader = FrequencyReader(.CPU) { [weak self] value in
             self?.popupView.frequencyCallback(value)
             self?.previewView.frequencyCallback(value)
         }
-        #endif
         
         self.settingsView.callback = { [weak self] in
             self?.loadReader?.read()
@@ -173,9 +138,8 @@ public class CPU: Module {
             guard let self else { return }
             self.popupView.numberOfProcessesUpdated()
             self.previewView.numberOfProcessesUpdated()
-            DispatchQueue.global(qos: .background).async { [weak self] in
-                self?.processReader?.read()
-            }
+            let reader = self.processReader
+            DispatchQueue.global(qos: .utility).async { reader?.read() }
         }
         self.settingsView.setInterval = { [weak self] value in
             self?.loadReader?.setInterval(value)
@@ -189,7 +153,6 @@ public class CPU: Module {
             self.processReader,
             self.temperatureReader,
             self.frequencyReader,
-            self.limitReader,
             self.averageLoadReader
         ])
     }

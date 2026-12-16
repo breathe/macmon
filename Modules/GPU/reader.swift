@@ -1,369 +1,278 @@
-//
-//  reader.swift
-//  GPU
-//
-//  Created by Serhiy Mytrovtsiy on 17/08/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
+import Synchronization
 
-public struct device {
-    public let vendor: String?
-    public let model: String
-    public let pci: String
-    public var used: Bool
-}
+// MARK: - Info
 
-let vendors: [Data: String] = [
-    Data.init([0x86, 0x80, 0x00, 0x00]): "Intel",
-    Data.init([0x02, 0x10, 0x00, 0x00]): "AMD"
-]
-
-private func maxANEPower(for platform: Platform?) -> Double {
-    switch platform {
-    case .m1, .m1Pro, .m1Max:       return 2.0
-    case .m1Ultra:                  return 4.0
-    case .m2, .m2Pro, .m2Max:       return 2.5
-    case .m2Ultra:                  return 5.0
-    case .m3, .m3Pro, .m3Max:       return 3.0
-    case .m3Ultra:                  return 6.0
-    case .m4, .m4Pro, .m4Max:       return 6.0
-    case .m5, .m5Pro, .m5Max:       return 8.0
-    case .m5Ultra:                  return 16.0
-    case .m6, .m6Pro, .m6Max:       return 16.0
-    default:                        return 8.0
+// Samples the Apple-silicon GPU: utilization and memory from the accelerator's PerformanceStatistics,
+// and power, clocks, residency, throttling and frame rate from one IOReport subscription.
+//
+// All mutable state, including the IOReport subscription objects, lives behind `state`.
+nonisolated internal final class InfoReader: Reader<GPUs>, @unchecked Sendable {
+    private struct State {
+        var service: io_service_t = 0
+        var gpu: GPU_Info?
+        var subscription: IOReportSubscriptionRef?
+        var channels: CFMutableDictionary?
+        var previous: (sample: CFDictionary, time: TimeInterval)?
+        var frequencies: [Double] = [] // MHz for P1...Pn
+        var anePopulated = false
     }
-}
 
-internal class InfoReader: Reader<GPUs> {
-    private var gpus: GPUs = GPUs()
-    private var displays: [gpu_s] = []
-    private var devices: [device] = []
-    
-    private var aneChannels: CFMutableDictionary? = nil
-    private var aneSubscription: IOReportSubscriptionRef? = nil
-    private var previousANEEnergy: Double = 0
-    private var previousANERead: Date? = nil
-    private var aneMaxPower: Double = 8.0
-    
-    private var framesChannels: CFMutableDictionary? = nil
-    private var framesSubscription: IOReportSubscriptionRef? = nil
-    private var previousFramesCount: Int64 = 0
-    private var previousFramesTime: CFAbsoluteTime = 0
-    
+    private let state = Mutex(State())
+    // Whether anything shows power, clocks, residency, throttling or frame rate. The IOReport
+    // sample behind them costs about a percent of a core each second, while the menu-bar widgets
+    // only need utilization, so the module turns it on only while a view or widget uses them.
+    private let detailed = Atomic<Bool>(false)
+
+    public func setDetailed(_ on: Bool) {
+        self.detailed.store(on, ordering: .relaxed)
+    }
+
     public override func setup() {
-        if let list = SystemKit.shared.device.info.gpu {
-            self.displays = list
-        }
-        
-        guard let PCIdevices = fetchIOService("IOPCIDevice") else {
-            return
-        }
-        let devices = PCIdevices.filter{ $0.object(forKey: "IOName") as? String == "display" }
-        
-        #if arch(arm64)
-        self.aneMaxPower = maxANEPower(for: SystemKit.shared.device.platform)
-        self.setupANE()
-        self.setupFrames()
-        #endif
-        
-        devices.forEach { (dict: NSDictionary) in
-            guard let deviceID = dict["device-id"] as? Data, let vendorID = dict["vendor-id"] as? Data else {
-                error("device-id or vendor-id not found", log: self.log)
+        self.state.withLock { state in
+            guard let service = InfoReader.findGPU() else {
+                error("Apple GPU accelerator not found", log: self.log)
                 return
             }
-            let pci = "0x" + Data([deviceID[1], deviceID[0], vendorID[1], vendorID[0]]).map { String(format: "%02hhX", $0) }.joined().lowercased()
-            
-            guard let modelData = dict["model"] as? Data, let modelName = String(data: modelData, encoding: .ascii) else {
-                error("GPU model not found", log: self.log)
-                return
+            state.service = service
+
+            var gpu = GPU_Info(id: "gpu0", type: GPU_types.integrated.rawValue, IOClass: InfoReader.ioClass(service), model: "Apple Graphics")
+            if let model = InfoReader.property(service, "model") as? String {
+                gpu.model = model.replacingOccurrences(of: "Apple ", with: "")
             }
-            let model = modelName.replacingOccurrences(of: "\0", with: "")
-            
-            var vendor: String? = nil
-            if let v = vendors.first(where: { $0.key == vendorID }) {
-                vendor = v.value
+            gpu.cores = (InfoReader.property(service, "gpu-core-count") as? NSNumber)?.intValue
+            state.gpu = gpu
+
+            state.frequencies = InfoReader.gpuFrequencies()
+            if let (subscription, channels) = InfoReader.subscribe() {
+                state.subscription = subscription
+                state.channels = channels
             }
-            
-            self.devices.append(device(
-                vendor: vendor,
-                model: model,
-                pci: pci,
-                used: false
-            ))
         }
     }
-    
+
+    public override func terminate() {
+        self.state.withLock { state in
+            if state.service != 0 {
+                IOObjectRelease(state.service)
+                state.service = 0
+            }
+        }
+    }
+
     public override func read() {
-        guard let accelerators = fetchIOService(kIOAcceleratorClassName) else {
-            return
+        let value: GPUs? = self.state.withLock { state in
+            guard state.service != 0, var gpu = state.gpu else { return nil }
+
+            // Only the one property we need, not the accelerator's whole property dictionary.
+            if let stats = InfoReader.property(state.service, "PerformanceStatistics") as? [String: Any] {
+                gpu.utilization = InfoReader.percent(stats["Device Utilization %"])
+                gpu.renderUtilization = InfoReader.percent(stats["Renderer Utilization %"])
+                gpu.tilerUtilization = InfoReader.percent(stats["Tiler Utilization %"])
+                gpu.memory = (stats["In use system memory"] as? NSNumber)?.doubleValue
+                gpu.memoryAllocated = (stats["Alloc system memory"] as? NSNumber)?.doubleValue
+                gpu.memoryLimit = Double(sysctlByName("iogpu.wired_limit_mb"))
+            }
+            gpu.thermalState = ProcessInfo.processInfo.thermalState.rawValue
+
+            if !self.detailed.load(ordering: .relaxed) {
+                // Start the next detailed run from a fresh sample, and show nothing stale.
+                state.previous = nil
+                gpu.power = nil; gpu.anePower = nil; gpu.frequency = nil; gpu.activeResidency = nil
+                gpu.throttled = nil; gpu.powerTarget = nil; gpu.fps = nil
+            } else if let subscription = state.subscription, let channels = state.channels,
+               let sample = IOReportCreateSamples(subscription, channels, nil)?.takeRetainedValue() {
+                let now = ProcessInfo.processInfo.systemUptime
+                if let previous = state.previous, now > previous.time,
+                   let delta = IOReportCreateSamplesDelta(previous.sample, sample, nil)?.takeRetainedValue() {
+                    InfoReader.apply(delta, elapsed: now - previous.time, frequencies: state.frequencies, anePopulated: &state.anePopulated, to: &gpu)
+                }
+                state.previous = (sample, now)
+            }
+
+            state.gpu = gpu
+            return GPUs(list: [gpu])
         }
-        var devices = self.devices
-        
-        for (index, accelerator) in accelerators.enumerated() {
-            guard let IOClass = accelerator.object(forKey: "IOClass") as? String else {
-                error("IOClass not found", log: self.log)
-                continue
-            }
-            
-            guard let stats = accelerator["PerformanceStatistics"] as? [String: Any] else {
-                error("PerformanceStatistics not found", log: self.log)
-                continue
-            }
-            
-            var id: String = ""
-            var vendor: String? = nil
-            var model: String = ""
-            let accMatch = (accelerator["IOPCIMatch"] as? String ?? accelerator["IOPCIPrimaryMatch"] as? String ?? "").lowercased()
-            
-            for (i, device) in devices.enumerated() {
-                if accMatch.range(of: device.pci) != nil && !device.used {
-                    model = device.model
-                    vendor = device.vendor
-                    id = "\(model) #\(index)"
-                    devices[i].used = true
-                    break
-                }
-            }
-            
-            let ioClass = IOClass.lowercased()
-            var predictModel = ""
-            var type: GPU_types = .unknown
-            
-            let utilization: Int? = stats["Device Utilization %"] as? Int ?? stats["GPU Activity(%)"] as? Int
-            let renderUtilization: Int? = stats["Renderer Utilization %"] as? Int
-            let tilerUtilization: Int? = stats["Tiler Utilization %"] as? Int
-            let memory = stats["In use system memory"] as? Int
-            
-            if ioClass == "nvaccelerator" || ioClass.contains("nvidia") { // nvidia
-                predictModel = "Nvidia Graphics"
-                type = .discrete
-            } else if ioClass.contains("amd") { // amd
-                predictModel = "AMD Graphics"
-                type = .discrete
-            } else if ioClass.contains("intel") { // intel
-                predictModel = "Intel Graphics"
-                type = .integrated
-            } else if ioClass.contains("agx") { // apple
-                predictModel = stats["model"] as? String ?? "Apple Graphics"
-                if let display = self.displays.first(where: { $0.vendor == "sppci_vendor_Apple" }) {
-                    if let name = display.name {
-                        predictModel = name
-                    }
-                }
-                type = .integrated
+        if let value {
+            self.callback(value)
+        }
+    }
+
+    // MARK: IOReport
+
+    private static func subscribe() -> (IOReportSubscriptionRef, CFMutableDictionary)? {
+        let sources: [(String, String?)] = [
+            ("Energy Model", nil),
+            ("GPU Stats", "GPU Performance States"),
+            ("GPU Stats", "CLTM-induced GPU Performance States"),
+            ("GPU Stats", "PPM Target as % of Max GPU Power"),
+            ("DCP", "swap"), ("DCP0", "swap"), ("DCPEXT0", "swap"), ("DCPEXT1", "swap"), ("DCPEXT2", "swap"), ("DCPEXT3", "swap")
+        ]
+        var merged: CFMutableDictionary?
+        for (group, subgroup) in sources {
+            guard let channels = IOReportCopyChannelsInGroup(group as CFString, subgroup as CFString?, 0, 0, 0)?.takeRetainedValue() else { continue }
+            if let merged {
+                IOReportMergeChannels(merged, channels, nil)
             } else {
-                predictModel = "Unknown"
-                type = .unknown
+                merged = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels)
             }
-            
-            if type == .discrete, (accelerator["Removable"] as? NSNumber)?.boolValue == true {
-                type = .external
-            }
-            
-            if model.isEmpty {
-                model = predictModel
-            }
-            if let v = vendor {
-                model = model.removedRegexMatches(pattern: v, replaceWith: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            
-            if !self.gpus.list.contains(where: { $0.id == id }) {
-                self.gpus.list.append(GPU_Info(
-                    id: id,
-                    type: type.rawValue,
-                    IOClass: IOClass,
-                    model: model
-                ))
-            }
-            guard let idx = self.gpus.list.firstIndex(where: { $0.id == id }) else {
-                return
-            }
-            
-            if let agcInfo = accelerator["AGCInfo"] as? [String: Int], let state = agcInfo["poweredOffByAGC"] {
-                self.gpus.list[idx].state = state == 0
-            }
-            
-            if var value = utilization {
-                if value > 100 {
-                    value = 100
+        }
+        guard let merged, (merged as NSDictionary)["IOReportChannels"] != nil else { return nil }
+        var subscribed: Unmanaged<CFMutableDictionary>?
+        guard let subscription = IOReportCreateSubscription(nil, merged, &subscribed, 0, nil) else { return nil }
+        subscribed?.release()
+        return (subscription, merged)
+    }
+
+    private static func apply(_ delta: CFDictionary, elapsed: Double, frequencies: [Double], anePopulated: inout Bool, to gpu: inout GPU_Info) {
+        guard let items = (delta as NSDictionary)["IOReportChannels"] as? NSArray else { return }
+        var gpuEnergy: Double?
+        var aneEnergy: Double = 0
+        var frames: Int64 = 0
+        var hasFrames = false
+
+        for case let item as NSDictionary in items {
+            let channel = item as CFDictionary
+            let group = IOReportChannelGetGroup(channel)?.takeUnretainedValue() as String? ?? ""
+            let name = IOReportChannelGetChannelName(channel)?.takeUnretainedValue() as String? ?? ""
+            let subgroup = IOReportChannelGetSubGroup(channel)?.takeUnretainedValue() as String? ?? ""
+
+            switch group {
+            case "Energy Model":
+                let unit = IOReportChannelGetUnitLabel(channel)?.takeUnretainedValue() as String? ?? ""
+                let joules = InfoReader.joules(IOReportSimpleGetIntegerValue(channel, 0), unit: unit)
+                if name == "GPU Energy" {
+                    gpuEnergy = joules
+                } else if name.hasPrefix("ANE") {
+                    aneEnergy += joules
                 }
-                self.gpus.list[idx].utilization = Double(value)/100
-            }
-            if var value = renderUtilization {
-                if value > 100 {
-                    value = 100
+            case "GPU Stats":
+                let states = InfoReader.states(channel)
+                if subgroup == "GPU Performance States" {
+                    InfoReader.applyPerformanceStates(states, frequencies: frequencies, to: &gpu)
+                } else if subgroup == "CLTM-induced GPU Performance States" {
+                    let total = states.reduce(0) { $0 + $1.residency }
+                    let limited = states.filter { $0.name != "NO_CLTM" }.reduce(0) { $0 + $1.residency }
+                    gpu.throttled = total > 0 ? limited / total : nil
+                } else if subgroup == "PPM Target as % of Max GPU Power" {
+                    gpu.powerTarget = states.max { $0.residency < $1.residency }.flatMap { $0.residency > 0 ? $0.name : nil }
                 }
-                self.gpus.list[idx].renderUtilization = Double(value)/100
-            }
-            if var value = tilerUtilization {
-                if value > 100 {
-                    value = 100
+            default:
+                if group.hasPrefix("DCP"), subgroup == "swap" {
+                    frames += IOReportSimpleGetIntegerValue(channel, 0)
+                    hasFrames = true
                 }
-                self.gpus.list[idx].tilerUtilization = Double(value)/100
-            }
-            if let value = memory {
-                self.gpus.list[idx].memory = Double(value)
-                self.gpus.list[idx].memoryLimit = Double(sysctlByName("iogpu.wired_limit_mb"))
             }
         }
-        
-        #if arch(arm64)
-        let anePower = self.readANEPower()
-        let aneUtil = anePower.map { min(1.0, max(0.0, $0 / self.aneMaxPower)) }
-        let fpsValue = self.readFrames()
-        for i in self.gpus.list.indices where self.gpus.list[i].IOClass.lowercased().contains("agx") {
-            self.gpus.list[i].aneUtilization = aneUtil ?? 0
-            self.gpus.list[i].fps = fpsValue
-        }
-        #endif
-        
-        self.gpus.list.sort{ !$0.state && $1.state }
-        self.callback(self.gpus)
+
+        gpu.power = gpuEnergy.map { $0 / elapsed }
+        // Some Macs report the ANE channel but never update it; only show ANE power once it has moved.
+        if aneEnergy > 0 { anePopulated = true }
+        gpu.anePower = anePopulated ? aneEnergy / elapsed : nil
+        gpu.fps = hasFrames && frames >= 0 ? Double(frames) / elapsed : nil
     }
-    
-    // MARK: - FPS
-    
-    private func setupFrames() {
-        let groups = ["DCP", "DCP0", "DCPEXT0", "DCPEXT1", "DCPEXT2", "DCPEXT3"]
-        var merged: CFMutableDictionary? = nil
-        
-        for group in groups {
-            guard let channel = IOReportCopyChannelsInGroup(group as CFString, "swap" as CFString, 0, 0, 0)?.takeRetainedValue() else { continue }
-            if merged == nil {
-                merged = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channel)
-            } else {
-                IOReportMergeChannels(merged, channel, nil)
+
+    // GPUPH residencies: OFF, then P1...Pn, matched to the pmgr frequency table.
+    private static func applyPerformanceStates(_ states: [(name: String, residency: Double)], frequencies: [Double], to gpu: inout GPU_Info) {
+        let total = states.reduce(0) { $0 + $1.residency }
+        guard total > 0 else { return }
+        var active: Double = 0
+        var weighted: Double = 0
+        for (index, state) in states.enumerated() where state.name != "OFF" && state.residency > 0 {
+            active += state.residency
+            // P-state names are "P1"...; fall back to position if the name isn't parseable.
+            let p = Int(state.name.dropFirst()) ?? index
+            if p >= 1, p <= frequencies.count {
+                weighted += state.residency * frequencies[p - 1]
             }
         }
-        
-        guard let merged, let dict = merged as? [String: Any], dict["IOReportChannels"] != nil else { return }
-        
-        self.framesChannels = merged
-        var sub: Unmanaged<CFMutableDictionary>?
-        self.framesSubscription = IOReportCreateSubscription(nil, merged, &sub, 0, nil)
-        sub?.release()
+        gpu.activeResidency = active / total
+        gpu.frequency = active > 0 && weighted > 0 ? weighted / active : (active > 0 ? nil : 0)
+        gpu.frequencyMax = frequencies.last
     }
-    
-    private func readFrames() -> Double? {
-        guard let subscription = self.framesSubscription,
-              let channels = self.framesChannels,
-              let sample = IOReportCreateSamples(subscription, channels, nil)?.takeRetainedValue(),
-              let dict = sample as? [String: Any],
-              let channelsList = dict["IOReportChannels"] as? NSArray else {
-            return nil
+
+    private static func states(_ channel: CFDictionary) -> [(name: String, residency: Double)] {
+        let count = IOReportStateGetCount(channel)
+        guard count > 0 else { return [] }
+        return (0..<count).map { index in
+            (IOReportStateGetNameForIndex(channel, index)?.takeUnretainedValue() as String? ?? "", Double(IOReportStateGetResidency(channel, index)))
         }
-        let items = channelsList as CFArray
-        
-        var total: Int64 = 0
-        for i in 0..<CFArrayGetCount(items) {
-            let item = unsafeBitCast(CFArrayGetValueAtIndex(items, i), to: CFDictionary.self)
-            guard let group = IOReportChannelGetGroup(item)?.takeUnretainedValue() as? String,
-                  group.hasPrefix("DCP"),
-                  let sub = IOReportChannelGetSubGroup(item)?.takeUnretainedValue() as? String,
-                  sub == "swap" else { continue }
-            total += IOReportSimpleGetIntegerValue(item, 0)
-        }
-        
-        let now = CFAbsoluteTimeGetCurrent()
-        defer {
-            self.previousFramesCount = total
-            self.previousFramesTime = now
-        }
-        
-        guard self.previousFramesTime != 0 else { return nil }
-        let elapsed = now - self.previousFramesTime
-        guard elapsed > 0 else { return nil }
-        let delta = total - self.previousFramesCount
-        guard delta >= 0 else { return nil }
-        return Double(delta) / elapsed
     }
-    
-    // MARK: - ANE power
-    
-    private func setupANE() {
-        guard let channel = IOReportCopyChannelsInGroup("Energy Model" as CFString, nil, 0, 0, 0)?.takeRetainedValue() else { return }
-        
-        let size = CFDictionaryGetCount(channel)
-        guard let mutable = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, size, channel),
-              let dict = mutable as? [String: Any], dict["IOReportChannels"] != nil else { return }
-        
-        self.aneChannels = mutable
-        var sub: Unmanaged<CFMutableDictionary>?
-        self.aneSubscription = IOReportCreateSubscription(nil, mutable, &sub, 0, nil)
-        sub?.release()
-    }
-    
-    private func readANEPower() -> Double? {
-        guard let subscription = self.aneSubscription,
-              let channels = self.aneChannels,
-              let reportSample = IOReportCreateSamples(subscription, channels, nil)?.takeRetainedValue(),
-              let dict = reportSample as? [String: Any],
-              let channelsList = dict["IOReportChannels"] as? NSArray else {
-            return nil
+
+    private static func joules(_ raw: Int64, unit: String) -> Double {
+        switch unit.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "mj": return Double(raw) / 1e3
+        case "uj", "µj": return Double(raw) / 1e6
+        case "nj": return Double(raw) / 1e9
+        case "pj": return Double(raw) / 1e12
+        default: return Double(raw) / 1e9
         }
-        let items = channelsList as CFArray
-        
-        var currentEnergy: Double = 0
-        var found = false
-        
-        for i in 0..<CFArrayGetCount(items) {
-            let item = unsafeBitCast(CFArrayGetValueAtIndex(items, i), to: CFDictionary.self)
-            
-            guard let group = IOReportChannelGetGroup(item)?.takeUnretainedValue() as? String,
-                  group == "Energy Model",
-                  let channel = IOReportChannelGetChannelName(item)?.takeUnretainedValue() as? String,
-                  channel.starts(with: "ANE") else { continue }
-            
-            let raw = Double(IOReportSimpleGetIntegerValue(item, 0))
-            let unit = (IOReportChannelGetUnitLabel(item)?.takeUnretainedValue() as? String)?
-                .trimmingCharacters(in: .whitespaces) ?? ""
-                
-            let joules: Double
-            switch unit.lowercased() {
-            case "mj":       joules = raw / 1e3
-            case "uj", "µj": joules = raw / 1e6
-            case "nj":       joules = raw / 1e9
-            case "pj":       joules = raw / 1e12
-            default:         joules = raw / 1e9
+    }
+
+    // MARK: IOKit
+
+    private static func findGPU() -> io_service_t? {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOAcceleratorClassName), &iterator) == kIOReturnSuccess else { return nil }
+        defer { IOObjectRelease(iterator) }
+        var candidate = IOIteratorNext(iterator)
+        while candidate != 0 {
+            if InfoReader.ioClass(candidate).lowercased().contains("agx") {
+                return candidate // retained; released in terminate()
             }
-            
-            currentEnergy += joules
-            found = true
+            IOObjectRelease(candidate)
+            candidate = IOIteratorNext(iterator)
         }
-        
-        guard found else { return nil }
-        
-        let now = Date()
-        defer {
-            self.previousANEEnergy = currentEnergy
-            self.previousANERead = now
+        return nil
+    }
+
+    private static func ioClass(_ service: io_service_t) -> String {
+        var name = [CChar](repeating: 0, count: 128)
+        IOObjectGetClass(service, &name)
+        return String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    private static func property(_ service: io_service_t, _ key: String) -> Any? {
+        IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+    }
+
+    private static func percent(_ value: Any?) -> Double? {
+        (value as? NSNumber).map { min(max($0.doubleValue, 0), 100) / 100 }
+    }
+
+    // GPU P-state clocks (MHz) from the power manager's "voltage-states9" table: pairs of
+    // (frequency Hz, voltage); the first entry is the OFF state.
+    private static func gpuFrequencies() -> [Double] {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceNameMatching("pmgr"), &iterator) == kIOReturnSuccess else { return [] }
+        defer { IOObjectRelease(iterator) }
+        var entry = IOIteratorNext(iterator)
+        while entry != 0 {
+            defer { IOObjectRelease(entry); entry = IOIteratorNext(iterator) }
+            guard let data = InfoReader.property(entry, "voltage-states9") as? Data, data.count >= 8 else { continue }
+            let words = data.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self)) }
+            let hz = stride(from: 0, to: words.count - 1, by: 2).map { Double(words[$0]) }
+            return hz.filter { $0 > 0 }.map { $0 / 1e6 }
         }
-        
-        guard let previousRead = self.previousANERead else { return 0 }
-        let elapsed = now.timeIntervalSince(previousRead)
-        guard elapsed > 0 else { return 0 }
-        return (currentEnergy - self.previousANEEnergy) / elapsed
+        return []
     }
 }
 
-public class ProcessReader: Reader<[TopProcess]> {
+// MARK: - Processes
+
+nonisolated public final class ProcessReader: Reader<[TopProcess]>, @unchecked Sendable {
     internal struct Client {
         let pid: Int
         let name: String
         let gpuTime: UInt64
         let queues: Int
     }
-    
+
     internal struct Usage {
         private var clients: [UInt64: Client] = [:]
         private(set) var timestamp: UInt64? = nil
-        
+
         mutating func sample(_ clients: [UInt64: Client], at timestamp: UInt64, interval: Double) -> [TopProcess]? {
             guard let previousTimestamp = self.timestamp, timestamp > previousTimestamp,
                   Double(timestamp - previousTimestamp) / 1e9 <= max(interval, 1) * 3 else {
@@ -377,7 +286,7 @@ public class ProcessReader: Reader<[TopProcess]> {
                 self.clients = clients
                 self.timestamp = timestamp
             }
-            
+
             var processes: [Int: TopProcess] = [:]
             for (id, client) in clients {
                 // Client and queue count changes or reset counters need a fresh baseline.
@@ -389,95 +298,102 @@ public class ProcessReader: Reader<[TopProcess]> {
                 }
                 processes[client.pid]?.usage += usage
             }
-            
+
             return processes.values.sorted {
                 $0.usage != $1.usage ? $0.usage > $1.usage : $0.pid < $1.pid
             }
         }
     }
-    
+
     private let title: String = "GPU"
-    private let readLock = NSLock()
-    private var usage = Usage()
-    
+    // Guards the GPU-time baseline between samples.
+    private let usage = Mutex(Usage())
+
     private var numberOfProcesses: Int {
         Store.shared.int(key: "\(self.title)_processes", defaultValue: 8)
     }
-    
+
     public override func setup() {
         self.popup = true
         self.preview = true
         self.setInterval(Store.shared.int(key: "\(self.title)_updateTopInterval", defaultValue: 1))
     }
-    
+
     public override func start() {
         let active = self.active
         super.start()
         if !active && self.active {
-            DispatchQueue.global(qos: .background).async { [weak self] in
+            DispatchQueue.global(qos: .utility).async { [weak self] in
                 self?.read()
             }
         }
     }
-    
+
     public override func pause() {
         super.pause()
-        self.reset()
+        self.usage.withLock { $0 = Usage() }
     }
-    
+
     public override func stop() {
         super.stop()
-        self.reset()
+        self.usage.withLock { $0 = Usage() }
     }
-    
-    private func reset() {
-        self.readLock.lock()
-        defer { self.readLock.unlock() }
-        self.usage = Usage()
-    }
-    
+
     public override func read() {
-        self.readLock.lock()
-        defer { self.readLock.unlock() }
         guard self.active else { return }
-        
         let limit = self.numberOfProcesses
         guard limit > 0 else {
-            self.usage = Usage()
+            self.usage.withLock { $0 = Usage() }
             self.callback([])
             return
         }
         guard let clients = Self.readClients() else { return }
-        let previousTimestamp = self.usage.timestamp
-        guard let processes = self.usage.sample(clients, at: DispatchTime.now().uptimeNanoseconds, interval: self.interval ?? 1) else {
-            if self.usage.timestamp != previousTimestamp {
-                DispatchQueue.global(qos: .background).asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        let interval = self.interval ?? 1
+        let (processes, rebaselined): ([TopProcess]?, Bool) = self.usage.withLock { usage in
+            let previous = usage.timestamp
+            let result = usage.sample(clients, at: DispatchTime.now().uptimeNanoseconds, interval: interval)
+            return (result, result == nil && usage.timestamp != previous)
+        }
+        guard let processes else {
+            // First sample after a (re)start: take a second one shortly so the list fills quickly.
+            if rebaselined {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     self?.read()
                 }
             }
             return
         }
-        
-        self.callback(processes.prefix(limit).map { process in
+
+        let top = Array(processes.prefix(limit))
+        let memory = self.gpuMemory(for: top.map { Int32($0.pid) })
+        self.callback(top.map { process in
             var process = process
-            if let app = NSRunningApplication(processIdentifier: pid_t(process.pid)), let name = app.localizedName {
+            if let name = Self.processName(process.pid) {
                 process.name = name
-            } else {
-                var buffer = [UInt8](repeating: 0, count: 4096)
-                let length = proc_pidpath(pid_t(process.pid), &buffer, UInt32(buffer.count))
-                if length > 0, let path = String(bytes: buffer.prefix(Int(length)), encoding: .utf8) {
-                    process.name = URL(fileURLWithPath: path).lastPathComponent
-                }
             }
+            process.memory = memory[Int32(process.pid)].map { Double($0) }
             return process
         })
     }
     
+    // Graphics memory per process from the kernel's ledgers (cheap, no root needed).
+    private func gpuMemory(for pids: [Int32]) -> [Int32: UInt64] {
+        Dictionary(uniqueKeysWithValues: pids.compactMap { pid in ProcessLedger.graphics(pid: pid).map { (pid, $0.total) } })
+    }
+    
+    // The executable name from the process path; the UI shows app names and icons from the PID.
+    private static func processName(_ pid: Int) -> String? {
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let length = proc_pidpath(pid_t(pid), &buffer, UInt32(buffer.count))
+        guard length > 0, let path = String(bytes: buffer.prefix(Int(length)), encoding: .utf8) else { return nil }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+
     internal static func readClients() -> [UInt64: Client]? {
         var iterator: io_iterator_t = io_iterator_t()
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOAcceleratorClassName), &iterator) == kIOReturnSuccess else { return nil }
         defer { IOObjectRelease(iterator) }
-        
+
         var clients: [UInt64: Client] = [:]
         var accelerator = IOIteratorNext(iterator)
         while accelerator != 0 {
@@ -486,7 +402,7 @@ public class ProcessReader: Reader<[TopProcess]> {
             var children: io_iterator_t = io_iterator_t()
             guard IORegistryEntryGetChildIterator(accelerator, kIOServicePlane, &children) == kIOReturnSuccess else { return nil }
             defer { IOObjectRelease(children) }
-            
+
             var child = IOIteratorNext(children)
             while child != 0 {
                 var properties: Unmanaged<CFMutableDictionary>?
@@ -505,7 +421,7 @@ public class ProcessReader: Reader<[TopProcess]> {
         guard IOIteratorIsValid(iterator) != 0 else { return nil }
         return clients
     }
-    
+
     internal static func parseClient(_ properties: [String: Any]) -> Client? {
         guard let creator = properties["IOUserClientCreator"] as? String, creator.hasPrefix("pid "),
               let queues = properties["AppUsage"] as? [[String: Any]] else { return nil }
@@ -513,8 +429,36 @@ public class ProcessReader: Reader<[TopProcess]> {
         guard let first = parts.first, let pid = Int(first.trimmingCharacters(in: .whitespaces)), pid > 0 else { return nil }
         let times = queues.compactMap { ($0["accumulatedGPUTime"] as? NSNumber)?.uint64Value }
         guard !times.isEmpty else { return nil }
-        
+
         let name = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "\(pid)"
         return Client(pid: pid, name: name, gpuTime: times.reduce(0, +), queues: times.count)
+    }
+}
+
+// Processes holding Neural Engine memory, from the kernel ledger (every process, no root). Only
+// while the popup is open; most of the time nothing is listed, since apps hold it while they run
+// a model. `usage` is bytes.
+nonisolated public final class NeuralEngineReader: Reader<[TopProcess]>, @unchecked Sendable {
+    // @unchecked Sendable: no state of its own.
+    private static let limit = 5
+    
+    public override func setup() {
+        self.popup = true
+        self.setInterval(2)
+    }
+    
+    public override func read() {
+        let estimate = proc_listallpids(nil, 0)
+        guard estimate > 0 else { return }
+        var pids = [pid_t](repeating: 0, count: Int(estimate) + 64)
+        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard count > 0 else { return }
+        let users = pids.prefix(Int(count)).compactMap { pid -> (pid: Int32, bytes: UInt64)? in
+            guard let sample = ProcessLedger.sample(pid: pid), sample.neural > 0 else { return nil }
+            return (pid, sample.neural)
+        }
+        self.callback(users.sorted { $0.bytes > $1.bytes }.prefix(NeuralEngineReader.limit).map {
+            TopProcess(pid: Int($0.pid), name: ProcessLedger.name($0.pid), usage: Double($0.bytes))
+        })
     }
 }

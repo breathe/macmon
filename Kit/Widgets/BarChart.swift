@@ -1,15 +1,5 @@
-//
-//  BarChart.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 26/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class BarChart: WidgetWrapper {
     private var labelState: Bool = false
@@ -22,8 +12,6 @@ public class BarChart: WidgetWrapper {
     private var _pressureLevel: RAMPressure = .normal
     private var _colorZones: colorZones = (0.6, 0.8)
     
-    private var boxSettingsView: NSSwitch? = nil
-    private var frameSettingsView: NSSwitch? = nil
     
     public var NSLabelCharts: [NSAttributedString] = []
     
@@ -264,72 +252,27 @@ public class BarChart: WidgetWrapper {
     // MARK: - Settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        let box = self.switchView(
-            action: #selector(self.toggleBox),
-            state: self.boxState
-        )
-        self.boxSettingsView = box
-        let frame = self.switchView(
-            action: #selector(self.toggleFrame),
-            state: self.frameState
-        )
-        self.frameSettingsView = frame
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Label"), component: self.switchView(
-                action: #selector(self.toggleLabel),
-                state: self.labelState
-            )),
-            PreferencesRow(localizedString("Color"), component: self.colorSelectView(
-                action: #selector(self.toggleColor),
-                items: self.colors,
-                selected: self.colorState.key
-            )),
-            PreferencesRow(localizedString("Box"), component: box),
-            PreferencesRow(localizedString("Frame"), component: frame)
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleLabel(_ sender: NSControl) {
-        self.labelState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_label", value: self.labelState)
-        self.redraw()
-    }
-    
-    @objc private func toggleBox(_ sender: NSControl) {
-        self.boxState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_box", value: self.boxState)
-        
-        if self.frameState {
-            self.frameSettingsView?.state = .off
-            self.frameState = false
-            Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_frame", value: self.frameState)
-        }
-        
-        self.redraw()
-    }
-    
-    @objc private func toggleFrame(_ sender: NSControl) {
-        self.frameState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_frame", value: self.frameState)
-        
-        if self.boxState {
-            self.boxSettingsView?.state = .off
-            self.boxState = false
-            Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_box", value: self.boxState)
-        }
-        
-        self.redraw()
-    }
-    
-    @objc private func toggleColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.colorState = SColor.fromString(key, defaultValue: self.colorState)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_color", value: self.colorState.key)
-        self.redraw()
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsToggle("Label", key: "\(key)_label", defaultValue: self.labelState) { [weak self] in
+                    guard let self else { return }
+                    self.labelState = Store.shared.bool(key: "\(key)_label", defaultValue: self.labelState)
+                    self.redraw()
+                }
+                SettingsColorPicker("Color", key: "\(key)_color", defaultValue: self.colorState, options: self.colors) { [weak self] in
+                    guard let self else { return }
+                    self.colorState = SColor.fromString(Store.shared.string(key: "\(key)_color", defaultValue: self.colorState.key), defaultValue: self.colorState)
+                    self.redraw()
+                }
+                SettingsExclusiveToggles("Box", firstKey: "\(key)_box", firstDefault: self.boxState,
+                                         "Frame", secondKey: "\(key)_frame", secondDefault: self.frameState) { [weak self] in
+                    guard let self else { return }
+                    self.boxState = Store.shared.bool(key: "\(key)_box", defaultValue: self.boxState)
+                    self.frameState = Store.shared.bool(key: "\(key)_frame", defaultValue: self.frameState)
+                    self.redraw()
+                }
+            }
+        })
     }
 }

@@ -1,18 +1,10 @@
-//
-//  readers.swift
-//  CPU
-//
-//  Created by Serhiy Mytrovtsiy on 10/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
+import Synchronization
 
-internal class LoadReader: Reader<CPU_Load> {
+// State is written in setup() and otherwise only inside read(), which readLock serializes.
+nonisolated internal final class LoadReader: Reader<CPU_Load>, @unchecked Sendable {
+    private let readLock = NSLock()
     private var cpuInfo: processor_info_array_t!
     private var prevCpuInfo: processor_info_array_t?
     private var numCpuInfo: mach_msg_type_number_t = 0
@@ -28,6 +20,11 @@ internal class LoadReader: Reader<CPU_Load> {
     private var cores: [core_s]? = nil
     
     public override func setup() {
+        // Every 2 s at rest, every second while the popup or settings show it (measured Dec 11,
+        // 2026 with Network's the same: 25 M instructions/s at rest against 41, 3.6-4.2 wakeups/s
+        // against 5.8-7.3).
+        self.defaultInterval = 2
+        self.fastWhileViewed = true
         self.hasHyperthreadingCores = sysctlByName("hw.physicalcpu") != sysctlByName("hw.logicalcpu")
         [CTL_HW, HW_NCPU].withUnsafeBufferPointer { mib in
             var sizeOfNumCPUs: size_t = MemoryLayout<uint>.size
@@ -40,6 +37,8 @@ internal class LoadReader: Reader<CPU_Load> {
     }
     
     public override func read() {
+        self.readLock.lock()
+        defer { self.readLock.unlock() }
         self.CPUUsageLock.lock()
         
         let result: kern_return_t = host_processor_info(machHostPort, PROCESSOR_CPU_LOAD_INFO, &self.numCPUsU, &self.cpuInfo, &self.numCpuInfo)
@@ -179,11 +178,15 @@ internal class LoadReader: Reader<CPU_Load> {
     }
 }
 
-public class ProcessReader: Reader<[TopProcess]> {
+// Top processes by CPU, from per-process CPU time in the kernel ledger (readable for every process
+// without root, including kernel_task, WindowServer and other users' daemons). Usage is the change
+// in CPU time between two samples; like `ps`, 100% is one full core.
+nonisolated public final class ProcessReader: Reader<[TopProcess]>, @unchecked Sendable {
     private let title: String = "CPU"
+    private let sampler = ProcessStatsSampler(source: .ledger)
     
     private var numberOfProcesses: Int {
-        get { Store.shared.int(key: "\(self.title)_processes", defaultValue: 8) }
+        Store.shared.int(key: "\(self.title)_processes", defaultValue: 8)
     }
     
     public override func setup() {
@@ -192,70 +195,38 @@ public class ProcessReader: Reader<[TopProcess]> {
         self.setInterval(Store.shared.int(key: "\(self.title)_updateTopInterval", defaultValue: 1))
     }
     
+    public override func pause() {
+        super.pause()
+        self.sampler.reset()
+    }
+    
+    public override func stop() {
+        super.stop()
+        self.sampler.reset()
+    }
+    
     public override func read() {
-        if self.numberOfProcesses == 0 {
-            return
-        }
-        
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/ps")
-        task.arguments = ["-Aceo pid,pcpu,comm", "-r"]
-        
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        
-        defer {
-            outputPipe.fileHandleForReading.closeFile()
-            errorPipe.fileHandleForReading.closeFile()
-        }
-        
-        task.standardOutput = outputPipe
-        task.standardError = errorPipe
-        
-        do {
-            try task.run()
-        } catch let err {
-            error("error read ps: \(err.localizedDescription)", log: self.log)
-            return
-        }
-        
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(data: outputData, encoding: .utf8)
-        _ = String(data: errorData, encoding: .utf8)
-        guard let output, !output.isEmpty else { return }
-        
-        var index = 0
-        var processes: [TopProcess] = []
-        output.enumerateLines { (line, stop) in
-            if index != 0 {
-                let str = line.trimmingCharacters(in: .whitespaces)
-                let pidFind = str.findAndCrop(pattern: "^\\d+")
-                let usageFind = pidFind.remain.findAndCrop(pattern: "^[0-9,.]+ ")
-                let command = usageFind.remain.trimmingCharacters(in: .whitespaces)
-                let pid = Int(pidFind.cropped) ?? 0
-                let usage = Double(usageFind.cropped.replacingOccurrences(of: ",", with: ".")) ?? 0
-                
-                var name: String = command
-                if let app = NSRunningApplication(processIdentifier: pid_t(pid)), let n = app.localizedName {
-                    name = n
-                }
-                if command.contains("com.apple.Virtua") && name.contains("Docker") {
-                    name = "Docker"
-                }
-                
-                processes.append(TopProcess(pid: pid, name: name, usage: usage))
+        let limit = self.numberOfProcesses
+        guard limit > 0 else { return }
+        switch self.sampler.sample() {
+        case .unavailable:
+            self.callback([])
+        case .baseline:
+            // Take a second sample shortly so the list fills quickly after the popup opens.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.read() }
+        case .changes(let elapsed, let changes):
+            let processes = changes.compactMap { change -> TopProcess? in
+                let usage = Double(change.current.cpuTime - change.previous.cpuTime) / 1e9 / elapsed * 100
+                return usage > 0 ? TopProcess(pid: Int(change.current.pid), name: change.current.name, usage: usage) : nil
             }
-            
-            if index == self.numberOfProcesses { stop = true }
-            index += 1
+            self.callback(Array(processes.sorted { $0.usage != $1.usage ? $0.usage > $1.usage : $0.pid < $1.pid }.prefix(limit)))
         }
-        
-        self.callback(processes)
     }
 }
 
-public class TemperatureReader: Reader<Double> {
+// State is written in setup() and otherwise only inside read(), which readLock serializes.
+nonisolated public final class TemperatureReader: Reader<Double>, @unchecked Sendable {
+    private let readLock = NSLock()
     var list: [String] = []
     
     public override func setup() {
@@ -276,6 +247,8 @@ public class TemperatureReader: Reader<Double> {
     }
     
     public override func read() {
+        self.readLock.lock()
+        defer { self.readLock.unlock() }
         var temperature: Double? = nil
         
         if let value = SMC.shared.getValue("TC0D"), value < 110 {
@@ -307,7 +280,9 @@ public class TemperatureReader: Reader<Double> {
 }
 
 // inspired by https://github.com/shank03/StatsBar/blob/e175aa71c914ce882ce2e90163f3eb18262a8e25/StatsBar/Service/IOReport.swift
-public class FrequencyReader: Reader<CPU_Frequency> {
+// State is written in setup() and otherwise only inside read(), which readLock serializes.
+nonisolated public final class FrequencyReader: Reader<CPU_Frequency>, @unchecked Sendable {
+    private let readLock = NSLock()
     private var eCoreFreqs: [Int32] = []
     private var pCoreFreqs: [Int32] = []
     private var sCoreFreqs: [Int32] = []
@@ -352,6 +327,8 @@ public class FrequencyReader: Reader<CPU_Frequency> {
     }
     
     public override func read() {
+        self.readLock.lock()
+        defer { self.readLock.unlock() }
         guard !self.isReading, !self.eCoreFreqs.isEmpty || !self.pCoreFreqs.isEmpty || !self.sCoreFreqs.isEmpty, self.channels != nil, self.subscription != nil else { return }
         self.isReading = true
         let minECoreFreq = Double(self.eCoreFreqs.min() ?? 0)
@@ -541,96 +518,21 @@ public class FrequencyReader: Reader<CPU_Frequency> {
     }
 }
 
-public class LimitReader: Reader<CPU_Limit> {
-    private var limits: CPU_Limit = CPU_Limit()
-    
-    public override func read() {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        task.arguments = ["-g", "therm"]
-        
-        let outputPipe = Pipe()
-        defer {
-            outputPipe.fileHandleForReading.closeFile()
-        }
-        task.standardOutput = outputPipe
-        
-        do {
-            try task.run()
-        } catch let err {
-            error("error read pmset: \(err.localizedDescription)", log: self.log)
-            return
-        }
-        
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        guard let str = String(data: outputData, encoding: .utf8) else { return }
-        var lines = str.split(separator: "\n")
-        guard lines.count > 3 else { return }
-        lines.removeFirst(3)
-        
-        lines.forEach { (line: Substring) in
-            guard let value = Int(line.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()) else {
-                return
-            }
-            if line.contains("Scheduler") {
-                self.limits.scheduler = value
-            } else if line.contains("CPUs") {
-                self.limits.cpus = value
-            } else if line.contains("Speed") {
-                self.limits.speed = value
-            }
-        }
-        
-        self.callback(self.limits)
-    }
-}
-
-public class AverageLoadReader: Reader<CPU_AverageLoad> {
-    private var load: CPU_AverageLoad = CPU_AverageLoad()
-    
+// Load averages over 1, 5 and 15 minutes. Shown only in the popup and settings preview.
+nonisolated public final class AverageLoadReader: Reader<CPU_AverageLoad>, @unchecked Sendable {
     public override func setup() {
-        self.popup = false
+        self.popup = true
+        self.preview = true
         self.setInterval(15)
     }
     
     public override func read() {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/uptime")
-        
-        let outputPipe = Pipe()
-        defer {
-            outputPipe.fileHandleForReading.closeFile()
-        }
-        task.standardOutput = outputPipe
-        
-        do {
-            try task.run()
-        } catch let err {
-            error("error read uptime: \(err.localizedDescription)", log: self.log)
-            return
-        }
-        
-        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-        guard let raw = String(data: outputData, encoding: .utf8), let line = raw.split(separator: "\n").first else {
-            return
-        }
-        
-        let str = line.trimmingCharacters(in: .whitespaces)
-        let strFind = str.findAndCrop(pattern: "(\\d+(.|,)\\d+ *){3}$")
-        let strArr = strFind.cropped.split(separator: " ")
-        guard strArr.count == 3 else { return }
-        
-        var list: [Double] = []
-        strArr.forEach { (n: Substring) in
-            let value = Double(n.replacingOccurrences(of: ",", with: ".")) ?? 0
-            list.append(value)
-        }
-        guard list.count == 3 else { return }
-        
-        self.load.load1 = list[0]
-        self.load.load5 = list[1]
-        self.load.load15 = list[2]
-        
-        self.callback(self.load)
+        var averages = [Double](repeating: 0, count: 3)
+        guard getloadavg(&averages, 3) == 3 else { return }
+        var load = CPU_AverageLoad()
+        load.load1 = averages[0]
+        load.load5 = averages[1]
+        load.load15 = averages[2]
+        self.callback(load)
     }
 }

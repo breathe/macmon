@@ -1,0 +1,16 @@
+# macmon's always-on budget (CLAUDE.md invariant 10), enforced by the provable check `idle_cost`:
+# the Release app with default settings, display on, no popup open, measured over 60 s after it
+# settles. Instructions retired are the main measure: unlike CPU time they don't depend on which
+# core the work lands on or its clock, so they hold steadier from run to run (about ±6%, against
+# ±20% for CPU time). CPU time is a backstop for gross regressions, above the scatter of
+# single runs (0.76-1.20% around a ~1.0% average).
+# Lower these as the app gets cheaper; raising one is a decision to write down.
+# Measured Nov 25, 2026: 36-43 M instructions/s, 0.76-1.20% CPU, 6 wakeups/s; the budget is
+# about 10% above the highest run.
+# Instructions raised Dec 10, 2026 (the user's decision, after a search found no cut): launched
+# as an app (`open`, as idle_cost now does), the default app reads 41-53 M instructions/s at rest.
+# Nearly all of it is the CPU (about 15 M) and Network (about 20 M) widgets redrawing a live value
+# each second, which macOS redraws again for each copy of the menu-bar item.
+million_instructions_per_second 58
+cpu_percent 1.5
+wakeups_per_second 10

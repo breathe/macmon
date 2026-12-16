@@ -1,76 +1,37 @@
-//
-//  portal.swift
-//  GPU
-//
-//  Created by Serhiy Mytrovtsiy on 18/02/2023
-//  Using Swift 5.0
-//  Running on macOS 13.2
-//
-//  Copyright © 2023 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import Kit
 
-public class Portal: PortalWrapper {
-    private var circle: PieChartView = PieChartView(drawValue: true)
-    
-    private var usageField: NSTextField? = nil
-    private var aneField: NSTextField? = nil
-    private var fpsField: NSTextField? = nil
-    
-    private var initialized: Bool = false
-    
-    public override func load() {
-        let circle = self.circleView()
-        let details = self.detailsView()
-        
-        self.body.addArrangedSubview(circle)
-        self.body.addArrangedSubview(details)
+@Observable
+final class GPUPortalModel {
+    var info: GPU_Info?
+}
+
+// Dashboard tile: utilization as a ring, with Neural Engine power and display frame rate.
+public class Portal: SwiftUIPortal {
+    private let model = GPUPortalModel()
+
+    public override func makeView() -> AnyView {
+        AnyView(GPUPortalView(model: self.model))
     }
-    
-    private func circleView() -> NSView {
-        let view: NSStackView = NSStackView()
-        
-        view.heightAnchor.constraint(equalToConstant: 70).isActive = true
-        view.edgeInsets = NSEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
-        
-        view.addArrangedSubview(self.circle)
-        
-        return view
-    }
-    
-    private func detailsView() -> NSView {
-        let view = NSStackView()
-        view.orientation = .vertical
-        view.distribution = .fillEqually
-        view.spacing = Constants.Popup.spacing*2
-        
-        self.usageField = portalRow(view, title: "\(localizedString("Usage")):").1
-        self.aneField = portalRow(view, title: "\("ANE"):").1
-        self.fpsField = portalRow(view, title: "\("FPS"):").1
-        
-        return view
-    }
-    
+
     internal func callback(_ value: GPU_Info) {
-        DispatchQueue.main.async(execute: {
-            if (self.window?.isVisible ?? false) || !self.initialized {
-                if let value = value.utilization {
-                    self.usageField?.stringValue = "\(Int(value*100))%"
-                }
-                if let value = value.aneUtilization {
-                    self.aneField?.stringValue = "\(Int(value*100))%"
-                }
-                if let value = value.fps {
-                    self.fpsField?.stringValue = "\(Int(value.rounded()))"
-                }
-                
-                self.circle.toolTip = "\(localizedString("GPU utilization")): \(Int(value.utilization!*100))%"
-                self.circle.setValue(value.utilization!)
-                
-                self.initialized = true
+        self.model.info = value
+    }
+}
+
+struct GPUPortalView: View {
+    let model: GPUPortalModel
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            PortalRing(value: self.model.info?.utilization ?? 0, label: "GPU utilization")
+            VStack(spacing: 4) {
+                PopupDetailRow(localizedString("Usage"), self.model.info?.utilization.map { "\(Int(($0 * 100).rounded()))%" } ?? "-")
+                PopupDetailRow("ANE", self.model.info?.anePower.map { String(format: "%.2f W", $0) } ?? "-")
+                PopupDetailRow("FPS", self.model.info?.fps.map { "\(Int($0.rounded()))" } ?? "-")
             }
-        })
+        }
+        .frame(maxHeight: .infinity)
     }
 }

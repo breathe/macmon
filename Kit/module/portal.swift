@@ -1,15 +1,6 @@
-//
-//  portal.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 17/02/2023
-//  Using Swift 5.0
-//  Running on macOS 13.2
-//
-//  Copyright © 2023 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
+import Charts
 
 public protocol Portal_p: NSView {
     var name: String { get }
@@ -122,4 +113,105 @@ public class PortalHeader: NSStackView {
         self.window?.setIsVisible(false)
         NotificationCenter.default.post(name: .toggleSettings, object: nil, userInfo: ["module": self.name])
     }
+}
+
+// MARK: - SwiftUI tiles
+
+// Hosts a SwiftUI dashboard tile in the body under the header. Subclasses provide the view.
+open class SwiftUIPortal: PortalWrapper {
+    open override func load() {
+        self.body.orientation = .vertical
+        self.body.distribution = .fill
+        let host = NSHostingView(rootView: self.makeView())
+        host.sizingOptions = []
+        self.body.addArrangedSubview(host)
+    }
+
+    open func makeView() -> AnyView {
+        AnyView(SwiftUI.EmptyView())
+    }
+}
+
+// A small rate chart for tiles: two series, scaled to the larger one's peak, no axes or legend.
+public struct PortalRateChart: View {
+    private let samples: [(date: Date, first: Double, second: Double)]
+    private let firstColor: Color
+    private let secondColor: Color
+
+    public init(_ samples: [(date: Date, first: Double, second: Double)], first: Color, second: Color) {
+        self.samples = samples
+        self.firstColor = first
+        self.secondColor = second
+    }
+
+    public var body: some View {
+        let peak = max(self.samples.map { max($0.first, $0.second) }.max() ?? 0, 1)
+        Chart {
+            ForEach(Array(self.samples.enumerated()), id: \.offset) { _, sample in
+                AreaMark(x: .value("Time", sample.date), y: .value("Value", sample.first / peak), series: .value("Series", "first"))
+                    .foregroundStyle(self.firstColor.opacity(0.25))
+                LineMark(x: .value("Time", sample.date), y: .value("Value", sample.first / peak), series: .value("Series", "first"))
+                    .foregroundStyle(self.firstColor)
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                LineMark(x: .value("Time", sample.date), y: .value("Value", sample.second / peak), series: .value("Series", "second"))
+                    .foregroundStyle(self.secondColor)
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+            }
+        }
+        .chartYScale(domain: 0...1)
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: Constants.Popup.radius).fill(.quinary))
+    }
+}
+
+// A labelled value with a colored dot (e.g. read/write).
+public struct PortalColorRow: View {
+    private let color: Color
+    private let title: String
+    private let value: String
+
+    public init(color: Color, _ title: String, _ value: String) {
+        self.color = color
+        self.title = title
+        self.value = value
+    }
+
+    public var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(self.color).frame(width: 7, height: 7)
+            Text(localizedString(self.title)).foregroundStyle(.secondary)
+            Spacer(minLength: 6)
+            Text(self.value).monospacedDigit().lineLimit(1)
+        }
+        .font(.system(size: 11))
+    }
+}
+
+// A ring for tiles, larger than the popup's.
+public struct PortalRing: View {
+    private let value: Double
+    private let segments: [(value: Double, color: Color)]
+    private let label: String
+
+    public init(value: Double, segments: [(value: Double, color: Color)] = [], label: String = "usage") {
+        self.value = value
+        self.segments = segments
+        self.label = label
+    }
+
+    public var body: some View {
+        UsageRing(value: self.value, segments: self.segments, label: self.label)
+            .scaleEffect(1.4)
+            .frame(width: 58, height: 58)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+// A stored color for tiles (an SColor key, with a fallback).
+@MainActor
+public func portalColor(_ key: String, _ fallback: SColor) -> Color {
+    let color = SColor.fromString(Store.shared.string(key: key, defaultValue: fallback.key))
+    return Color(nsColor: color.additional as? NSColor ?? fallback.additional as? NSColor ?? .systemGray)
 }

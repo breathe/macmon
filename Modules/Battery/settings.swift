@@ -1,17 +1,6 @@
-//
-//  settings.swift
-//  Battery
-//
-//  Created by Serhiy Mytrovtsiy on 15/07/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import Kit
-import SystemConfiguration
 
 var textWidgetHelp = """
 <h2>Description</h2>
@@ -57,102 +46,41 @@ Power, current, and voltage readings depend on hardware support and may show zer
 Time estimates show Calculating or Unknown when not available.
 """
 
-internal class Settings: NSStackView, Settings_v, NSTextFieldDelegate {
+internal class Settings: SwiftUISettings {
     public var callback: (() -> Void) = {}
     public var callbackWhenUpdateNumberOfProcesses: (() -> Void) = {}
     
     private let title: String
-    
-    private var numberOfProcesses: Int = 8
-    private var timeFormat: String = "short"
-    private var textValue: String = "$battery.power"
-    
     private let textWidgetHelpPanel: HelpHUD = HelpHUD(textWidgetHelp)
     
     public init(_ module: ModuleType) {
         self.title = module.stringValue
-        self.numberOfProcesses = Store.shared.int(key: "\(self.title)_processes", defaultValue: self.numberOfProcesses)
-        self.timeFormat = Store.shared.string(key: "\(self.title)_timeFormat", defaultValue: self.timeFormat)
-        self.textValue = Store.shared.string(key: "\(self.title)_textWidgetValue", defaultValue: self.textValue)
-        
-        super.init(frame: NSRect.zero)
-        self.orientation = .vertical
-        self.spacing = Constants.Settings.margin
+        super.init()
     }
     
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
     
-    public func load(widgets: [widget_t]) {
-        self.subviews.forEach{ $0.removeFromSuperview() }
-        
-        self.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Number of top processes"), component: self.selectView(
-                action: #selector(self.changeNumberOfProcesses),
-                items: NumbersOfProcesses.map{ KeyValue_t(key: "\($0)", value: "\($0)") },
-                selected: "\(self.numberOfProcesses)"
-            ))
-        ]))
-        
-        if widgets.contains(where: { $0 == .battery || $0 == .text }) {
-            self.addArrangedSubview(PreferencesSection([
-                PreferencesRow(localizedString("Time format"), component: self.selectView(
-                    action: #selector(self.toggleTimeFormat),
-                    items: ShortLong,
-                    selected: self.timeFormat
-                ))
-            ]))
-        }
-        
-        if widgets.contains(where: { $0 == .text }) {
-            let textField = self.inputField(id: "text", value: self.textValue, placeholder: localizedString("This will be visible in the text widget"))
-            self.addArrangedSubview(PreferencesSection([
-                PreferencesRow(localizedString("Text widget value"), component: textField) { [weak self] in
-                    self?.textWidgetHelpPanel.show()
-                }
-            ]))
-        }
-    }
-    
-    private func inputField(id: String, value: String, placeholder: String) -> NSView {
-        let field: NSTextField = NSTextField()
-        field.identifier = NSUserInterfaceItemIdentifier(id)
-        field.widthAnchor.constraint(equalToConstant: 250).isActive = true
-        field.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        field.textColor = .textColor
-        field.isEditable = true
-        field.isSelectable = true
-        field.usesSingleLineMode = true
-        field.maximumNumberOfLines = 1
-        field.focusRingType = .none
-        field.stringValue = value
-        field.delegate = self
-        field.placeholderString = placeholder
-        return field
-    }
-    
-    @objc private func changeNumberOfProcesses(_ sender: NSMenuItem) {
-        if let value = Int(sender.title) {
-            self.numberOfProcesses = value
-            Store.shared.set(key: "\(self.title)_processes", value: value)
-            self.callbackWhenUpdateNumberOfProcesses()
-        }
-    }
-    @objc private func toggleTimeFormat(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.timeFormat = key
-        Store.shared.set(key: "\(self.title)_timeFormat", value: key)
-        self.callback()
-    }
-    
-    func controlTextDidChange(_ notification: Notification) {
-        if let field = notification.object as? NSTextField {
-            if field.identifier == NSUserInterfaceItemIdentifier("text") {
-                self.textValue = field.stringValue
-                Store.shared.set(key: "\(self.title)_textWidgetValue", value: self.textValue)
-                self.callback()
+    override func makeView(widgets: [widget_t]) -> AnyView {
+        AnyView(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsIntPicker("Number of top processes", key: "\(self.title)_processes", defaultValue: 8,
+                                  options: .numbers(NumbersOfProcesses)) { [weak self] _ in self?.callbackWhenUpdateNumberOfProcesses() }
             }
-        }
+            if widgets.contains(where: { $0 == .battery || $0 == .text }) {
+                SettingsSection {
+                    SettingsPicker("Time format", key: "\(self.title)_timeFormat", defaultValue: "short",
+                                   options: .list(ShortLong)) { [weak self] in self?.callback() }
+                }
+            }
+            if widgets.contains(.text) {
+                SettingsSection {
+                    SettingsTextField("Text widget value", key: "\(self.title)_textWidgetValue", defaultValue: "$battery.power",
+                                      placeholder: "This will be visible in the text widget",
+                                      help: self.textWidgetHelpPanel) { [weak self] in self?.callback() }
+                }
+            }
+        })
     }
 }

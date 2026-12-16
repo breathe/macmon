@@ -1,18 +1,8 @@
-//
-//  Speed.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 24/05/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class SpeedWidget: WidgetWrapper {
-    private var icon: String = "dots"
+    private var icon: String = "none" // fork: no activity dots by default; the rates say the same
     private var valueState: Bool = true
     private var unitsState: Bool = true
     private var monochromeState: Bool = false
@@ -42,11 +32,6 @@ public class SpeedWidget: WidgetWrapper {
     
     private var width: CGFloat = 58
     
-    private var valueColorView: NSPopUpButton? = nil
-    private var valueAlignmentView: NSPopUpButton? = nil
-    private var iconAlignmentView: NSPopUpButton? = nil
-    private var iconColorView: NSPopUpButton? = nil
-    private var displayModeView: NSPopUpButton? = nil
     
     private var inputColor: (String) -> NSColor {{ state in
         if state == "none" { return .textColor }
@@ -348,7 +333,7 @@ public class SpeedWidget: WidgetWrapper {
         }
         
         if self.valueState {
-            var rowWidth: CGFloat = self.unitsState ? 48 : 30
+            var rowWidth: CGFloat = self.unitsState ? 44 : 30 // fork: the widest rate, "1023 KB/s", is 43 pt
             let rowHeight: CGFloat = self.frame.height / 2
             let style = NSMutableParagraphStyle()
             style.alignment = self.valueAlignment
@@ -492,196 +477,56 @@ public class SpeedWidget: WidgetWrapper {
     // MARK: - settings
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        let valueAlignment = self.selectView(
-            action: #selector(self.toggleValueAlignment),
-            items: Alignments,
-            selected: self.valueAlignmentState
-        )
-        valueAlignment.isEnabled = self.valueState
-        self.valueAlignmentView = valueAlignment
-        
-        let iconAlignment = self.selectView(
-            action: #selector(self.toggleIconAlignment),
-            items: Alignments.filter({ $0.key != "center" }),
-            selected: self.iconAlignmentState
-        )
-        iconAlignment.isEnabled = self.icon != "none"
-        self.iconAlignmentView = iconAlignment
-        
-        let iconColor = self.selectView(
-            action: #selector(self.toggleIconColor),
-            items: SpeedPictogramColor.filter({ $0.key != "none" }),
-            selected: self.iconColorState
-        )
-        iconColor.isEnabled = self.icon != "none"
-        self.iconColorView = iconColor
-        
-        let valueColor = self.selectView(
-            action: #selector(self.toggleValueColor),
-            items: SpeedPictogramColor,
-            selected: self.valueColorState
-        )
-        valueColor.isEnabled = self.valueState
-        self.valueColorView = valueColor
-        
-        let displayMode = self.selectView(
-            action: #selector(self.changeDisplayMode),
-            items: SensorsWidgetMode.filter({ $0.key == "oneRow" || $0.key == "twoRows"}),
-            selected: self.modeState
-        )
-        displayMode.isEnabled = self.displayValueState.count > 1
-        self.displayModeView = displayMode
-        
-        let sensorWidgetValue = SensorsWidgetValue.map { v in
-            var value = v.value.replacingOccurrences(of: "input", with: localizedString(self.words.input), options: .literal, range: nil)
-            value = value.replacingOccurrences(of: "output", with: localizedString(self.words.output), options: .literal, range: nil)
-            return KeyValue_t(key: v.key, value: value)
+        let words = (input: localizedString(self.words.input), output: localizedString(self.words.output))
+        let valueOptions = SensorsWidgetValue.map { option in
+            SettingsOption(option.key, option.value.replacingOccurrences(of: "input", with: words.input).replacingOccurrences(of: "output", with: words.output))
         }
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Value"), component: self.selectView(
-                action: #selector(self.changeDisplayValue),
-                items: sensorWidgetValue,
-                selected: self.displayValueState
-            )),
-            PreferencesRow(localizedString("Display mode"), component: displayMode)
-        ]))
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Pictogram"), component: self.selectView(
-                action: #selector(self.toggleIcon),
-                items: SpeedPictogram,
-                selected: self.icon
-            )),
-            PreferencesRow(localizedString("Colorize"), component: iconColor),
-            PreferencesRow(localizedString("Alignment"), component: iconAlignment)
-        ]))
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Value"), component: self.switchView(
-                action: #selector(self.toggleValue),
-                state: self.valueState
-            )),
-            PreferencesRow(localizedString("Colorize value"), component: valueColor),
-            PreferencesRow(localizedString("Alignment"), component: valueAlignment),
-            PreferencesRow(localizedString("Units"), component: self.switchView(
-                action: #selector(self.toggleUnits),
-                state: self.unitsState
-            ))
-        ]))
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Monochrome accent"), component: self.switchView(
-                action: #selector(self.toggleMonochrome),
-                state: self.monochromeState
-            )),
-            PreferencesRow(localizedString("Color of download"), component: self.colorSelectView(
-                action: #selector(self.toggleInputColor),
-                items: SColor.allColors,
-                selected: self.inputColorState.key
-            )),
-            PreferencesRow(localizedString("Color of upload"), component: self.colorSelectView(
-                action: #selector(self.toggleOutputColor),
-                items: SColor.allColors,
-                selected: self.outputColorState.key
-            ))
-        ]))
-        
-        return view
+        return hostedSettings(SpeedWidgetSettings(key: "\(self.title)_\(self.type.rawValue)", valueOptions: valueOptions,
+                                                  defaults: self.settingsDefaults) { [weak self] in self?.reloadSettings() })
     }
-    
-    @objc private func changeDisplayValue(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.displayValueState = key
-        
-        if key.count == 1 {
-            if self.modeState != "oneRow" {
-                self.modeState = "oneRow"
-                Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_mode", value: self.modeState)
-            }
-            self.displayModeView?.selectItem(at: 0)
-        }
-        self.displayModeView?.isEnabled = key.count > 1
-        
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_displayValue", value: key)
+
+    // Current values, used as defaults so the settings show what the widget shows.
+    private var settingsDefaults: SpeedWidgetSettings.Defaults {
+        SpeedWidgetSettings.Defaults(
+            displayValue: self.displayValueState, mode: self.modeState, icon: self.icon, iconColor: self.iconColorState,
+            iconAlignment: self.iconAlignmentState, value: self.valueState, valueColor: self.valueColorState,
+            valueAlignment: self.valueAlignmentState, units: self.unitsState, monochrome: self.monochromeState,
+            inputColor: self.inputColorState, outputColor: self.outputColorState
+        )
+    }
+
+    // Re-reads every setting (as init does) after one changed.
+    private func reloadSettings() {
+        let key = "\(self.title)_\(self.type.rawValue)"
+        self.valueState = Store.shared.bool(key: "\(key)_value", defaultValue: self.valueState)
+        self.icon = Store.shared.string(key: "\(key)_icon", defaultValue: self.icon)
+        self.unitsState = Store.shared.bool(key: "\(key)_units", defaultValue: self.unitsState)
+        self.monochromeState = Store.shared.bool(key: "\(key)_monochrome", defaultValue: self.monochromeState)
+        self.valueColorState = Store.shared.string(key: "\(key)_valueColor", defaultValue: self.valueColorState)
+        self.inputColorState = SColor.fromString(Store.shared.string(key: "\(key)_downloadColor", defaultValue: self.inputColorState.key), defaultValue: self.inputColorState)
+        self.outputColorState = SColor.fromString(Store.shared.string(key: "\(key)_uploadColor", defaultValue: self.outputColorState.key), defaultValue: self.outputColorState)
+        self.valueAlignmentState = Store.shared.string(key: "\(key)_valueAlignment", defaultValue: self.valueAlignmentState)
+        self.modeState = Store.shared.string(key: "\(key)_mode", defaultValue: self.modeState)
+        self.iconAlignmentState = Store.shared.string(key: "\(key)_iconAlignment", defaultValue: self.iconAlignmentState)
+        self.iconColorState = Store.shared.string(key: "\(key)_iconColor", defaultValue: self.iconColorState)
+        self.displayValueState = Store.shared.string(key: "\(key)_displayValue", defaultValue: self.displayValueState)
         self.display()
     }
-    
-    @objc private func changeDisplayMode(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.modeState = key
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_mode", value: key)
-        self.display()
-    }
-    
-    @objc private func toggleValue(_ sender: NSControl) {
-        self.valueState = controlState(sender)
-        
-        self.valueColorView?.isEnabled = self.valueState
-        self.valueAlignmentView?.isEnabled = self.valueState
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_value", value: self.valueState)
-        self.display()
-    }
-    
-    @objc private func toggleUnits(_ sender: NSControl) {
-        self.unitsState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_units", value: self.unitsState)
-        self.display()
-    }
-    
-    @objc private func toggleIcon(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.icon = key
-        self.iconColorView?.isEnabled = self.icon != "none"
-        self.iconAlignmentView?.isEnabled = self.icon != "none"
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_icon", value: key)
-        self.display()
-    }
-    
-    @objc private func toggleMonochrome(_ sender: NSControl) {
-        self.monochromeState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_monochrome", value: self.monochromeState)
-        self.display()
-    }
-    
-    @objc private func toggleValueColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        if let newColor = SpeedPictogramColor.first(where: { $0.key == key }) {
-            self.valueColorState = newColor.key
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_valueColor", value: key)
-        self.display()
-    }
-    
-    @objc private func toggleOutputColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.outputColorState = SColor.fromString(key, defaultValue: self.outputColorState)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_uploadColor", value: self.outputColorState.key)
-        self.display()
-    }
-    @objc private func toggleInputColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.inputColorState = SColor.fromString(key, defaultValue: self.inputColorState)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_downloadColor", value: self.inputColorState.key)
-        self.display()
-    }
-    
+
+    // Redraws only when what the widget shows changes: each rate as printed, and whether it is
+    // under 1 KB/s (which picks the colors). Raw byte counts differ on nearly every reading.
     public func setValue(input: Int64, output: Int64) {
         let input = abs(input)
         let output = abs(output)
+        let base = self.base, unit = self.speedUnit, omitUnits = !self.unitsState
+        func shown(_ value: Int64) -> String {
+            Units(bytes: value).getReadableSpeed(base: base, unit: unit, omitUnits: omitUnits) + (value < 1024 ? "<" : "")
+        }
         let updated = self.queue.sync { () -> Bool in
-            var updated = false
-            if self._inputValue != input {
-                self._inputValue = input
-                updated = true
-            }
-            if self._outputValue != output {
-                self._outputValue = output
-                updated = true
-            }
-            return updated
+            let changed = shown(self._inputValue) != shown(input) || shown(self._outputValue) != shown(output)
+            self._inputValue = input
+            self._outputValue = output
+            return changed
         }
         
         if updated {
@@ -690,31 +535,109 @@ public class SpeedWidget: WidgetWrapper {
             })
         }
     }
-    
-    @objc private func toggleValueAlignment(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        if let newAlignment = Alignments.first(where: { $0.key == key }) {
-            self.valueAlignmentState = newAlignment.key
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_valueAlignment", value: key)
-        self.display()
+}
+
+// The speed widget's options. Some rows only apply while another option is set: the display mode
+// to values showing both directions, the pictogram's color and alignment to a pictogram, the
+// value's color and alignment to a shown value.
+private struct SpeedWidgetSettings: View {
+    struct Defaults {
+        let displayValue: String
+        let mode: String
+        let icon: String
+        let iconColor: String
+        let iconAlignment: String
+        let value: Bool
+        let valueColor: String
+        let valueAlignment: String
+        let units: Bool
+        let monochrome: Bool
+        let inputColor: SColor
+        let outputColor: SColor
     }
-    
-    @objc private func toggleIconAlignment(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        if let newAlignment = Alignments.first(where: { $0.key == key }) {
-            self.iconAlignmentState = newAlignment.key
-        }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_iconAlignment", value: key)
-        self.display()
+
+    let key: String
+    let valueOptions: [SettingsOption]
+    let defaults: Defaults
+    let changed: () -> Void
+
+    @State private var displayValue: String
+    @State private var mode: String
+    @State private var icon: String
+    @State private var value: Bool
+
+    init(key: String, valueOptions: [SettingsOption], defaults: Defaults, changed: @escaping () -> Void) {
+        self.key = key
+        self.valueOptions = valueOptions
+        self.defaults = defaults
+        self.changed = changed
+        self._displayValue = State(initialValue: Store.shared.string(key: "\(key)_displayValue", defaultValue: defaults.displayValue))
+        self._mode = State(initialValue: Store.shared.string(key: "\(key)_mode", defaultValue: defaults.mode))
+        self._icon = State(initialValue: Store.shared.string(key: "\(key)_icon", defaultValue: defaults.icon))
+        self._value = State(initialValue: Store.shared.bool(key: "\(key)_value", defaultValue: defaults.value))
     }
-    
-    @objc private func toggleIconColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        if let newColor = SpeedPictogramColor.first(where: { $0.key == key }) {
-            self.iconColorState = newColor.key
+
+    var body: some View {
+        VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                self.picker("Value", self.$displayValue, self.valueOptions)
+                self.picker("Display mode", self.$mode, .list(SensorsWidgetMode.filter { $0.key == "oneRow" || $0.key == "twoRows" }))
+                    .disabled(self.displayValue.count <= 1)
+            }
+            SettingsSection {
+                self.picker("Pictogram", self.$icon, .list(SpeedPictogram))
+                SettingsPicker("Colorize", key: "\(self.key)_iconColor", defaultValue: self.defaults.iconColor,
+                               options: .list(SpeedPictogramColor.filter { $0.key != "none" }), onChange: self.changed)
+                    .disabled(self.icon == "none")
+                SettingsPicker("Alignment", key: "\(self.key)_iconAlignment", defaultValue: self.defaults.iconAlignment,
+                               options: .list(Alignments.filter { $0.key != "center" }), onChange: self.changed)
+                    .disabled(self.icon == "none")
+            }
+            SettingsSection {
+                SettingsRow("Value") {
+                    Toggle("", isOn: self.$value).toggleStyle(.switch).controlSize(.small).labelsHidden()
+                }
+                SettingsPicker("Colorize value", key: "\(self.key)_valueColor", defaultValue: self.defaults.valueColor,
+                               options: .list(SpeedPictogramColor), onChange: self.changed)
+                    .disabled(!self.value)
+                SettingsPicker("Alignment", key: "\(self.key)_valueAlignment", defaultValue: self.defaults.valueAlignment,
+                               options: .list(Alignments), onChange: self.changed)
+                    .disabled(!self.value)
+                SettingsToggle("Units", key: "\(self.key)_units", defaultValue: self.defaults.units, onChange: self.changed)
+            }
+            SettingsSection {
+                SettingsToggle("Monochrome accent", key: "\(self.key)_monochrome", defaultValue: self.defaults.monochrome, onChange: self.changed)
+                SettingsColorPicker("Color of download", key: "\(self.key)_downloadColor", defaultValue: self.defaults.inputColor, onChange: self.changed)
+                SettingsColorPicker("Color of upload", key: "\(self.key)_uploadColor", defaultValue: self.defaults.outputColor, onChange: self.changed)
+            }
         }
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_iconColor", value: key)
-        self.display()
+        .onChange(of: self.displayValue) { _, value in
+            // A single direction fits only in one row.
+            if value.count == 1 { self.mode = "oneRow" }
+            Store.shared.set(key: "\(self.key)_displayValue", value: value)
+            self.changed()
+        }
+        .onChange(of: self.mode) { _, value in
+            Store.shared.set(key: "\(self.key)_mode", value: value)
+            self.changed()
+        }
+        .onChange(of: self.icon) { _, value in
+            Store.shared.set(key: "\(self.key)_icon", value: value)
+            self.changed()
+        }
+        .onChange(of: self.value) { _, value in
+            Store.shared.set(key: "\(self.key)_value", value: value)
+            self.changed()
+        }
+    }
+
+    private func picker(_ title: String, _ selection: Binding<String>, _ options: [SettingsOption]) -> some View {
+        SettingsRow(title) {
+            Picker("", selection: selection) {
+                ForEach(options, id: \.key) { Text(localizedString($0.title)).tag($0.key) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
     }
 }

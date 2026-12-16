@@ -1,117 +1,65 @@
-//
-//  Reachability.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 15/10/2021.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2021 Serhiy Mytrovtsiy. All rights reserved.
-//  Inspired by https://gist.github.com/saeed-rz/d9827b312915e0dc145497532e514470 and https://github.com/ashleymills/Reachability.swift
-
 import Foundation
-import SystemConfiguration
+import Network
+import Synchronization
 
-public class Reachability {
-    public var isReachable: Bool = false
-    
-    public var reachable: () -> Void = {}
-    public var unreachable: () -> Void = {}
-    
-    private var isRunning = false
-    private var reachability: SCNetworkReachability?
-    private let reachabilitySerialQueue = DispatchQueue(label: "eu.exelban.ReachabilityQueue")
-    
+// Network reachability via NWPathMonitor. `reachable` / `unreachable` are called on a private queue
+// whenever the network path changes (including the initial path after `start()`). `generation`
+// goes up with each change, so readers can cache what they derive from the network setup.
+nonisolated public final class Reachability: Sendable {
+    private struct State {
+        var isReachable = false
+        var generation: UInt64 = 0
+        var running = false
+        var reachable: @Sendable () -> Void = {}
+        var unreachable: @Sendable () -> Void = {}
+    }
+
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(label: "net.breatheoften.macstats.Reachability", qos: .utility)
+    private let state = Mutex(State())
+
+    public var isReachable: Bool { self.state.withLock { $0.isReachable } }
+    public var generation: UInt64 { self.state.withLock { $0.generation } }
+    public var reachable: @Sendable () -> Void {
+        get { self.state.withLock { $0.reachable } }
+        set { self.state.withLock { $0.reachable = newValue } }
+    }
+    public var unreachable: @Sendable () -> Void {
+        get { self.state.withLock { $0.unreachable } }
+        set { self.state.withLock { $0.unreachable = newValue } }
+    }
+
     public init(start: Bool = false) {
-        var zeroAddress = sockaddr()
-        zeroAddress.sa_len = UInt8(MemoryLayout<sockaddr>.size)
-        zeroAddress.sa_family = sa_family_t(AF_INET)
-        
-        guard let ref = SCNetworkReachabilityCreateWithAddress(nil, &zeroAddress) else {
-            error("SCNetworkReachability create with address")
-            return
-        }
-        
-        self.reachability = ref
-        
         if start {
             self.start()
         }
     }
-    
+
+    deinit {
+        self.monitor.cancel()
+    }
+
     public func start() {
-        guard let reachability = self.reachability, !self.isRunning else {
-            error("reachability is nil or already started")
-            return
+        let alreadyRunning = self.state.withLock { state in
+            defer { state.running = true }
+            return state.running
         }
-        
-        let callback: SCNetworkReachabilityCallBack = { (_, flags, info) in
-            guard let info = info else { return }
-            Unmanaged<Reachability>.fromOpaque(info).takeUnretainedValue().setFlags(flags)
-        }
-        
-        var context = SCNetworkReachabilityContext(
-            version: 0,
-            info: Unmanaged<Reachability>.passUnretained(self).toOpaque(),
-            retain: { (info: UnsafeRawPointer) -> UnsafeRawPointer in
-                let unmanagedReachability = Unmanaged<Reachability>.fromOpaque(info)
-                _ = unmanagedReachability.retain()
-                return UnsafeRawPointer(unmanagedReachability.toOpaque())
-            },
-            release: { (info: UnsafeRawPointer) in
-                Unmanaged<Reachability>.fromOpaque(info).release()
-            },
-            copyDescription: nil
-        )
-        
-        guard SCNetworkReachabilitySetCallback(reachability, callback, &context) else {
-            error("SCNetworkReachability set dispatch callback")
-            self.stop()
-            return
-        }
-        guard SCNetworkReachabilitySetDispatchQueue(reachability, self.reachabilitySerialQueue) else {
-            error("SCNetworkReachability set dispatch queue")
-            self.stop()
-            return
-        }
-        
-        self.reachabilitySerialQueue.sync { [unowned self] in
-            guard let reachability = self.reachability else {
-                error("reachability is nil")
-                return
+        guard !alreadyRunning else { return }
+
+        self.monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let isReachable = path.status == .satisfied
+            let callback = self.state.withLock { state in
+                state.isReachable = isReachable
+                state.generation &+= 1
+                return isReachable ? state.reachable : state.unreachable
             }
-            
-            var flags = SCNetworkReachabilityFlags()
-            if !SCNetworkReachabilityGetFlags(reachability, &flags) {
-                error("SCNetworkReachability get flags")
-                self.stop()
-                return
-            }
-            
-            self.setFlags(flags)
+            callback()
         }
-        
-        self.isRunning = true
+        self.monitor.start(queue: self.queue)
     }
-    
+
     public func stop() {
-        defer { self.isRunning = false }
-        guard let reachability = self.reachability, self.isRunning else {
-            error("reachability is nil or already stopped")
-            return
-        }
-        
-        SCNetworkReachabilitySetCallback(reachability, nil, nil)
-        SCNetworkReachabilitySetDispatchQueue(reachability, nil)
-    }
-    
-    private func setFlags(_ flags: SCNetworkReachabilityFlags) {
-        self.isReachable = flags.contains(.reachable)
-        
-        if self.isReachable {
-            self.reachable()
-        } else {
-            self.unreachable()
-        }
+        self.monitor.cancel()
     }
 }

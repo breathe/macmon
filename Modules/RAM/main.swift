@@ -1,18 +1,7 @@
-//
-//  main.swift
-//  Memory
-//
-//  Created by Serhiy Mytrovtsiy on 12/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 
-public struct RAM_Usage: Codable, RemoteType {
+nonisolated public struct RAM_Usage: Codable, Sendable {
     var total: Double
     var used: Double
     var free: Double
@@ -34,23 +23,15 @@ public struct RAM_Usage: Codable, RemoteType {
     public var usage: Double {
         get { Double((self.total - self.free) / self.total) }
     }
-    
-    public func remote() -> String? {
-        guard let total = Int64(exactly: self.total),
-              let used = Int64(exactly: self.used),
-              let swap = Int64(exactly: self.swap.used) else { return nil }
-        let string = "\(total),\(used),,\(swap)$"
-        return string
-    }
 }
 
-public struct Swap: Codable {
+nonisolated public struct Swap: Codable, Sendable {
     var total: Double
     var used: Double
     var free: Double
 }
 
-public struct Pressure: Codable {
+nonisolated public struct Pressure: Codable, Sendable {
     let level: Int
     let value: RAMPressure
     let percentage: Int?
@@ -143,9 +124,8 @@ public class RAM: Module {
         self.settingsView.callbackWhenUpdateNumberOfProcesses = { [weak self] in
             self?.popupView.numberOfProcessesUpdated()
             self?.previewView.numberOfProcessesUpdated()
-            DispatchQueue.global(qos: .background).async {
-                self?.processReader?.read()
-            }
+            let reader = self?.processReader
+            DispatchQueue.global(qos: .utility).async { reader?.read() }
         }
         
         self.setReaders([self.usageReader, self.processReader])

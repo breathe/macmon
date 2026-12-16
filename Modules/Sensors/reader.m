@@ -1,14 +1,3 @@
-//
-//  reader.m
-//  Sensors
-//
-//  Created by Serhiy Mytrovtsiy on 06/05/2021.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2021 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 #import <Foundation/Foundation.h>
 #import "bridge.h"
 

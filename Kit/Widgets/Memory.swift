@@ -1,15 +1,5 @@
-//
-//  Memory.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 30/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 
 public class MemoryWidget: WidgetWrapper {
     private var orderReversedState: Bool = false
@@ -163,43 +153,26 @@ public class MemoryWidget: WidgetWrapper {
     }
     
     public override func settings() -> NSView {
-        let view = SettingsContainerView()
-        
-        view.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Color"), component: self.colorSelectView(
-                action: #selector(self.toggleColor),
-                items: SColor.allCases.filter({ $0 != .cluster }),
-                selected: self.colorState.key
-            )),
-            PreferencesRow(localizedString("Show symbols"), component: self.switchView(
-                action: #selector(self.toggleSymbols),
-                state: self.symbolsState
-            )),
-            PreferencesRow(localizedString("Reverse order"), component: self.switchView(
-                action: #selector(self.toggleOrder),
-                state: self.orderReversedState
-            ))
-        ]))
-        
-        return view
-    }
-    
-    @objc private func toggleOrder(_ sender: NSControl) {
-        self.orderReversedState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_orderReversed", value: self.orderReversedState)
-        self.display()
-    }
-    
-    @objc private func toggleSymbols(_ sender: NSControl) {
-        self.symbolsState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_symbols", value: self.symbolsState)
-        self.display()
-    }
-    
-    @objc private func toggleColor(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        self.colorState = SColor.fromString(key, defaultValue: self.colorState)
-        Store.shared.set(key: "\(self.title)_\(self.type.rawValue)_color", value: self.colorState.key)
-        self.display()
+        let key = "\(self.title)_\(self.type.rawValue)"
+        return hostedSettings(VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsColorPicker("Color", key: "\(key)_color", defaultValue: self.colorState,
+                                    options: SColor.allCases.filter { $0 != .cluster }) { [weak self] in
+                    guard let self else { return }
+                    self.colorState = SColor.fromString(Store.shared.string(key: "\(key)_color", defaultValue: self.colorState.key), defaultValue: self.colorState)
+                    self.display()
+                }
+                SettingsToggle("Show symbols", key: "\(key)_symbols", defaultValue: self.symbolsState) { [weak self] in
+                    guard let self else { return }
+                    self.symbolsState = Store.shared.bool(key: "\(key)_symbols", defaultValue: self.symbolsState)
+                    self.display()
+                }
+                SettingsToggle("Reverse order", key: "\(key)_orderReversed", defaultValue: self.orderReversedState) { [weak self] in
+                    guard let self else { return }
+                    self.orderReversedState = Store.shared.bool(key: "\(key)_orderReversed", defaultValue: self.orderReversedState)
+                    self.display()
+                }
+            }
+        })
     }
 }

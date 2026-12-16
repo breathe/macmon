@@ -1,14 +1,3 @@
-//
-//  main.swift
-//  Sensors
-//
-//  Created by Serhiy Mytrovtsiy on 17/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 
@@ -45,10 +34,10 @@ public class Sensors: Module {
             self?.usageCallback(value)
         }
         
-        self.settingsView.setList(self.sensorsReader?.list.sensors)
-        self.popupView.setup(self.sensorsReader?.list.sensors)
-        self.portalView.setup(self.sensorsReader?.list.sensors)
-        self.notificationsView.setup(self.sensorsReader?.list.sensors)
+        self.settingsView.setList(self.sensorsReader?.sensorsList)
+        self.popupView.setup(self.sensorsReader?.sensorsList)
+        self.portalView.setup(self.sensorsReader?.sensorsList)
+        self.notificationsView.setup(self.sensorsReader?.sensorsList)
         
         self.settingsView.callback = { [weak self] in
             self?.sensorsReader?.read()
@@ -57,25 +46,17 @@ public class Sensors: Module {
             self?.sensorsReader?.setInterval(value)
         }
         self.settingsView.HIDcallback = { [weak self] in
+            guard let reader = self?.sensorsReader else { return }
             DispatchQueue.global(qos: .background).async {
-                self?.sensorsReader?.HIDCallback()
-                DispatchQueue.main.async {
-                    self?.popupView.setup(self?.sensorsReader?.list.sensors)
-                    self?.portalView.setup(self?.sensorsReader?.list.sensors)
-                    self?.settingsView.setList(self?.sensorsReader?.list.sensors)
-                    self?.notificationsView.setup(self?.sensorsReader?.list.sensors)
-                }
+                reader.HIDCallback()
+                DispatchQueue.main.async { self?.sensorListChanged() }
             }
         }
         self.settingsView.unknownCallback = { [weak self] in
+            guard let reader = self?.sensorsReader else { return }
             DispatchQueue.global(qos: .background).async {
-                self?.sensorsReader?.unknownCallback()
-                DispatchQueue.main.async {
-                    self?.popupView.setup(self?.sensorsReader?.list.sensors)
-                    self?.portalView.setup(self?.sensorsReader?.list.sensors)
-                    self?.settingsView.setList(self?.sensorsReader?.list.sensors)
-                    self?.notificationsView.setup(self?.sensorsReader?.list.sensors)
-                }
+                reader.unknownCallback()
+                DispatchQueue.main.async { self?.sensorListChanged() }
             }
         }
         self.selectedSensor = Store.shared.string(key: "\(ModuleType.sensors.stringValue)_sensor", defaultValue: self.selectedSensor)
@@ -87,16 +68,13 @@ public class Sensors: Module {
         self.setReaders([self.sensorsReader])
     }
     
-    public override func willTerminate() {
-        guard SMCHelper.shared.isActive(), let reader = self.sensorsReader else { return }
-        
-        reader.list.sensors.filter({ $0 is Fan }).forEach { (s: Sensor_p) in
-            if let f = s as? Fan, let mode = f.customMode {
-                if !mode.isAutomatic {
-                    SMCHelper.shared.setFanMode(f.id, mode: FanMode.automatic.rawValue)
-                }
-            }
-        }
+    // The set of sensors changed (HID or unknown sensors toggled).
+    private func sensorListChanged() {
+        let sensors = self.sensorsReader?.sensorsList
+        self.popupView.setup(sensors)
+        self.portalView.setup(sensors)
+        self.settingsView.setList(sensors)
+        self.notificationsView.setup(sensors)
     }
     
     private func usageCallback(_ raw: Sensors_List?) {

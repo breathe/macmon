@@ -1,14 +1,3 @@
-//
-//  widget.swift
-//  RAM
-//
-//  Created by Serhiy Mytrovtsiy on 03/07/2024
-//  Using Swift 5.0
-//  Running on macOS 14.5
-//
-//  Copyright © 2024 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import SwiftUI
 import WidgetKit
 import Charts
@@ -45,7 +34,7 @@ public struct RAM_entry: TimelineEntry {
 public struct Provider: TimelineProvider {
     public typealias Entry = RAM_entry
     
-    private let userDefaults: UserDefaults? = UserDefaults(suiteName: "\(Bundle.main.object(forInfoDictionaryKey: "TeamId") as! String).eu.exelban.Stats.widgets")
+    private let userDefaults: UserDefaults? = UserDefaults(suiteName: "\(Bundle.main.object(forInfoDictionaryKey: "TeamId") as! String).net.breatheoften.macstats.widgets")
     
     public var systemWidgetsUpdatesState: Bool {
         self.userDefaults?.bool(forKey: "systemWidgetsUpdates_state") ?? false
@@ -70,7 +59,6 @@ public struct Provider: TimelineProvider {
     }
 }
 
-@available(macOS 14.0, *)
 public struct RAMWidget: Widget {
     var usedColor: Color = Color(nsColor: NSColor.systemBlue)
     var freeColor: Color = Color(nsColor: NSColor.lightGray)

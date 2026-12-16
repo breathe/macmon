@@ -1,25 +1,20 @@
-//
-//  settings.swift
-//  Sensors
-//
-//  Created by Serhiy Mytrovtsiy on 23/06/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import Kit
 
-internal class Settings: NSStackView, Settings_v {
-    private var updateIntervalValue: Int = 3
-    private var hidState: Bool
-    private var fanSpeedState: Bool = false
-    private var fansSyncState: Bool = false
-    private var unknownSensorsState: Bool = false
-    private var fanValueState: FanValue = .percentage
-    private var widgets: [widget_t] = []
+@Observable
+final class SensorsSettingsModel {
+    struct Item: Equatable {
+        let key: String
+        let name: String
+        let type: SensorType
+    }
+    var sensors: [Item] = []
+}
+
+internal class Settings: SwiftUISettings {
+    private let title: String
+    private let model = SensorsSettingsModel()
     
     public var callback: (() -> Void) = {}
     public var HIDcallback: (() -> Void) = {}
@@ -27,189 +22,68 @@ internal class Settings: NSStackView, Settings_v {
     public var setInterval: ((_ value: Int) -> Void) = {_ in }
     public var selectedHandler: (String) -> Void = {_ in }
     
-    private let title: String
-    private var list: [Sensor_p] = []
-    private var sensorsPrefs: PreferencesSection?
-    private var selectedSensor: String = "Average System Total"
-    
     public init(_ module: ModuleType) {
         self.title = module.stringValue
-        self.hidState = SystemKit.shared.device.platform == .m1 ? true : false
-        
-        super.init(frame: NSRect.zero)
-        self.orientation = .vertical
-        self.spacing = Constants.Settings.margin
-        
-        self.updateIntervalValue = Store.shared.int(key: "\(self.title)_updateInterval", defaultValue: self.updateIntervalValue)
-        self.hidState = Store.shared.bool(key: "\(self.title)_hid", defaultValue: self.hidState)
-        self.fanSpeedState = Store.shared.bool(key: "\(self.title)_speed", defaultValue: self.fanSpeedState)
-        self.fansSyncState = Store.shared.bool(key: "\(self.title)_fansSync", defaultValue: self.fansSyncState)
-        self.unknownSensorsState = Store.shared.bool(key: "\(self.title)_unknown", defaultValue: self.unknownSensorsState)
-        self.fanValueState = FanValue(rawValue: Store.shared.string(key: "\(self.title)_fanValue", defaultValue: self.fanValueState.rawValue)) ?? .percentage
-        self.selectedSensor = Store.shared.string(key: "\(self.title)_sensor", defaultValue: self.selectedSensor)
-        
-        self.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Update interval"), component: self.selectView(
-                action: #selector(self.changeUpdateInterval),
-                items: ReaderUpdateIntervals,
-                selected: "\(self.updateIntervalValue)"
-            ))
-        ]))
-        
-        self.addArrangedSubview(PreferencesSection([
-            PreferencesRow(localizedString("Fan value"), component: self.selectView(
-                action: #selector(self.toggleFanValue),
-                items: FanValues,
-                selected: self.fanValueState.rawValue
-            )),
-            PreferencesRow(localizedString("Save the fan speed"), component: self.switchView(
-                action: #selector(self.toggleSpeedState),
-                state: self.fanSpeedState
-            )),
-            PreferencesRow(localizedString("Synchronize fan's control"), component: self.switchView(
-                action: #selector(self.toggleFansSync),
-                state: self.fansSyncState
-            ))
-        ]))
-        
-        var sensorsRows: [PreferencesRow] = [
-            PreferencesRow(localizedString("Show unknown sensors"), component: self.switchView(
-                action: #selector(self.toggleuUnknownSensors),
-                state: self.unknownSensorsState
-            ))
-        ]
-        if isARM {
-            sensorsRows.append(PreferencesRow(localizedString("HID sensors"), component: self.switchView(
-                action: #selector(self.toggleHID),
-                state: self.hidState
-            )))
-        }
-        sensorsRows.append(PreferencesRow(localizedString("Sensor to show"), id: "active_sensor", component: self.selectView(
-            action: #selector(self.handleSelection),
-            items: [],
-            selected: self.selectedSensor)
-        ))
-        let sensorsPrefs = PreferencesSection(sensorsRows)
-        self.sensorsPrefs = sensorsPrefs
-        self.addArrangedSubview(sensorsPrefs)
+        super.init()
     }
     
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
     
-    public override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        self.load(widgets: self.widgets)
-    }
-    
-    public func load(widgets: [widget_t]) {
-        self.widgets = widgets
-        guard self.window != nil else { return }
-        
-        var sensors = self.list
-        guard !sensors.isEmpty else {
-            return
-        }
-        if !self.unknownSensorsState {
-            sensors = sensors.filter({ $0.group != .unknown })
-        }
-        
-        self.subviews.filter({ $0.identifier == NSUserInterfaceItemIdentifier("sensor") }).forEach { v in
-            v.removeFromSuperview()
-        }
-        
-        var types: [SensorType] = []
-        sensors.forEach { (s: Sensor_p) in
-            if !types.contains(s.type) {
-                types.append(s.type)
-            }
-        }
-        
-        var buttonList: [KeyValue_t] = []
-        types.forEach { (typ: SensorType) in
-            let section = PreferencesSection(title: localizedString(typ.rawValue))
-            section.identifier = NSUserInterfaceItemIdentifier("sensor")
-            
-            let filtered = sensors.filter{ $0.type == typ }
-            var groups: [SensorGroup] = []
-            filtered.forEach { (s: Sensor_p) in
-                if !groups.contains(s.group) {
-                    groups.append(s.group)
-                }
-            }
-            groups.forEach { (group: SensorGroup) in
-                filtered.filter{ $0.group == group }.forEach { (s: Sensor_p) in
-                    let btn = self.switchView(
-                        action: #selector(self.toggleSensor),
-                        state: s.state
-                    )
-                    btn.identifier = NSUserInterfaceItemIdentifier(rawValue: s.key)
-                    section.add(PreferencesRow(localizedString(s.name), component: btn))
-                    buttonList.append(KeyValue_t(key: s.key, value: "\(localizedString(typ.rawValue)) - \(s.name)"))
-                }
-            }
-            
-            self.addArrangedSubview(section)
-        }
-        
-        if let row = self.sensorsPrefs?.findRow("active_sensor") {
-            self.sensorsPrefs?.setRowVisibility(row, newState: widgets.contains(where: { $0 == .mini }))
-            row.replaceComponent(with: self.selectView(
-                action: #selector(self.handleSelection),
-                items: buttonList,
-                selected: self.selectedSensor
-            ))
-        }
+    override func makeView(widgets: [widget_t]) -> AnyView {
+        AnyView(SensorsSettingsView(model: self.model, title: self.title, widgets: widgets, settings: self))
     }
     
     public func setList(_ list: [Sensor_p]?) {
         guard let list else { return }
-        self.list = self.unknownSensorsState ? list : list.filter({ $0.group != .unknown })
-        self.load(widgets: self.widgets)
+        let unknown = Store.shared.bool(key: "\(self.title)_unknown", defaultValue: false)
+        let items = list.filter { unknown || $0.group != .unknown }.map { SensorsSettingsModel.Item(key: $0.key, name: $0.name, type: $0.type) }
+        if items != self.model.sensors { self.model.sensors = items }
+    }
+}
+
+private struct SensorsSettingsView: View {
+    let model: SensorsSettingsModel
+    let title: String
+    let widgets: [widget_t]
+    weak var settings: Settings?
+    
+    // Types in the order they first appear.
+    private var types: [SensorType] {
+        var seen: [SensorType] = []
+        for item in self.model.sensors where !seen.contains(item.type) { seen.append(item.type) }
+        return seen
     }
     
-    @objc private func toggleSensor(_ sender: NSControl) {
-        guard let id = sender.identifier else { return }
-        Store.shared.set(key: "sensor_\(id.rawValue)", value: controlState(sender))
-        self.callback()
-    }
-    @objc private func changeUpdateInterval(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String, let value = Int(key) else { return }
-        self.updateIntervalValue = value
-        Store.shared.set(key: "\(self.title)_updateInterval", value: value)
-        self.setInterval(value)
-    }
-    @objc private func toggleSpeedState(_ sender: NSControl) {
-        self.fanSpeedState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_speed", value: self.fanSpeedState)
-        self.callback()
-    }
-    @objc private func toggleHID(_ sender: NSControl) {
-        self.hidState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_hid", value: self.hidState)
-        self.HIDcallback()
-    }
-    @objc private func toggleFansSync(_ sender: NSControl) {
-        self.fansSyncState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_fansSync", value: self.fansSyncState)
-    }
-    @objc private func toggleuUnknownSensors(_ sender: NSControl) {
-        self.unknownSensorsState = controlState(sender)
-        Store.shared.set(key: "\(self.title)_unknown", value: self.unknownSensorsState)
-        self.unknownCallback()
-    }
-    @objc private func toggleFanValue(_ sender: NSMenuItem) {
-        if let key = sender.representedObject as? String, let value = FanValue(rawValue: key) {
-            self.fanValueState = value
-            Store.shared.set(key: "\(self.title)_fanValue", value: self.fanValueState.rawValue)
-            self.callback()
+    var body: some View {
+        VStack(spacing: Constants.Settings.margin) {
+            SettingsSection {
+                SettingsIntPicker("Update interval", key: "\(self.title)_updateInterval", defaultValue: 3,
+                                  options: .list(ReaderUpdateIntervals)) { self.settings?.setInterval($0) }
+            }
+            SettingsSection {
+                SettingsPicker("Fan value", key: "\(self.title)_fanValue", defaultValue: FanValue.percentage.rawValue,
+                               options: .list(FanValues)) { self.settings?.callback() }
+            }
+            SettingsSection {
+                SettingsToggle("Show unknown sensors", key: "\(self.title)_unknown", defaultValue: false) { self.settings?.unknownCallback() }
+                SettingsToggle("HID sensors", key: "\(self.title)_hid", defaultValue: SystemKit.shared.device.platform == .m1) { self.settings?.HIDcallback() }
+                if self.widgets.contains(.mini) {
+                    SettingsPicker("Sensor to show", key: "\(self.title)_sensor", defaultValue: "Average System Total",
+                                   options: self.model.sensors.map { SettingsOption($0.key, "\(localizedString($0.type.rawValue)) - \(localizedString($0.name))") }) {
+                        self.settings?.selectedHandler(Store.shared.string(key: "\(self.title)_sensor", defaultValue: "Average System Total"))
+                    }
+                    .id(self.model.sensors.map(\.key))
+                }
+            }
+            ForEach(self.types, id: \.self) { type in
+                SettingsSection(type.rawValue) {
+                    ForEach(self.model.sensors.filter { $0.type == type }, id: \.key) { item in
+                        SettingsToggle(item.name, key: "sensor_\(item.key)", defaultValue: false) { self.settings?.callback() }
+                    }
+                }
+            }
         }
-    }
-    @objc private func handleSelection(_ sender: NSPopUpButton) {
-        guard let item = sender.selectedItem, let id = item.representedObject as? String else { return }
-        self.selectedSensor = id
-        Store.shared.set(key: "\(self.title)_sensor", value: self.selectedSensor)
-        self.selectedHandler(self.selectedSensor)
     }
 }

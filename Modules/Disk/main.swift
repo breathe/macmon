@@ -1,18 +1,7 @@
-//
-//  main.swift
-//  Disk
-//
-//  Created by Serhiy Mytrovtsiy on 07/05/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 import Kit
 
-public struct stats: Codable {
+nonisolated public struct stats: Codable, Sendable {
     var read: Int64 = 0
     var write: Int64 = 0
     
@@ -20,7 +9,7 @@ public struct stats: Codable {
     var writeBytes: Int64 = 0
 }
 
-public struct smart_t: Codable {
+nonisolated public struct smart_t: Codable, Sendable {
     var temperature: Int = 0
     var life: Int = 0
     var totalRead: Int64 = 0
@@ -44,7 +33,7 @@ internal func smartCriticalWarnings(_ value: Int) -> [String] {
     return list
 }
 
-public struct drive: Codable {
+nonisolated public struct drive: Codable, Sendable {
     var uuid: String = ""
     var mediaName: String = ""
     var BSDName: String = ""
@@ -81,109 +70,73 @@ public struct drive: Codable {
     public var popupState: Bool {
         Store.shared.bool(key: "Disk_\(self.uuid)_popup", defaultValue: true)
     }
-    
-    public func remote() -> String {
-        let id = self.root ? disk_s.startupVolumeGroupID ?? self.uuid : self.uuid
-        return "\(id),\(self.size),\(self.size-self.free),,\(self.activity.read),\(self.activity.write)"
-    }
 }
 
-public class Disks: Codable, RemoteType {
-    private var queue: DispatchQueue = DispatchQueue(label: "eu.exelban.Stats.Disk.SynchronizedArray")
-    private var _array: [drive] = []
-    public var array: [drive] {
-        get { self.queue.sync { self._array } }
-        set { self.queue.sync { self._array = newValue } }
-    }
-    
-    enum CodingKeys: String, CodingKey {
-        case array
-    }
-    
-    required public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.array = try container.decode(Array<drive>.self, forKey: CodingKeys.array)
-    }
-    
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(self.array, forKey: .array)
-    }
+nonisolated public struct Disks: Codable, Sendable {
+    public var array: [drive] = []
     
     init() {}
     
-    public var count: Int {
-        self.queue.sync { self._array.count }
-    }
+    public var count: Int { self.array.count }
     
     public func first(where predicate: (drive) -> Bool) -> drive? {
-        return self.array.first(where: predicate)
+        self.array.first(where: predicate)
     }
     
     public func index(where predicate: (drive) -> Bool) -> Int? {
-        return self.array.firstIndex(where: predicate)
+        self.array.firstIndex(where: predicate)
     }
     
     public func map<ElementOfResult>(_ transform: (drive) -> ElementOfResult?) -> [ElementOfResult] {
-        return self.array.compactMap(transform)
+        self.array.compactMap(transform)
     }
     
     public func filter(where isIncluded: (drive) -> Bool) -> [drive] {
-        return self.array.filter(isIncluded)
+        self.array.filter(isIncluded)
     }
     
     public func reversed() -> [drive] {
-        return self.array.reversed()
+        self.array.reversed()
     }
     
     func forEach(_ body: (drive) -> Void) {
         self.array.forEach(body)
     }
     
-    public func append( _ element: drive) {
-        if !self.array.contains(where: {$0.BSDName == element.BSDName}) {
+    public mutating func append(_ element: drive) {
+        if !self.array.contains(where: { $0.BSDName == element.BSDName }) {
             self.array.append(element)
         }
     }
     
-    public func remove(at index: Int) {
+    public mutating func remove(at index: Int) {
         self.array.remove(at: index)
     }
     
-    public func sort() {
-        self.array.sort{ $1.removable }
+    public mutating func sort() {
+        self.array.sort { $1.removable }
     }
     
-    func updateFreeSize(_ idx: Int, newValue: Int64) {
+    mutating func updateFreeSize(_ idx: Int, newValue: Int64) {
         self.array[idx].free = newValue
     }
     
-    func updateSMARTData(_ idx: Int, smart: smart_t?) {
+    mutating func updateSMARTData(_ idx: Int, smart: smart_t?) {
         self.array[idx].smart = smart
-    }
-    
-    public func remote() -> String? {
-        let arr = self.array.filter({ !$0.removable })
-        var string = "\(arr.count)"
-        for v in arr {
-            string += ",\(v.remote())"
-        }
-        string += "$"
-        return string
     }
 }
 
-public struct Disk_process: Process_p, Codable {
+nonisolated public struct Disk_process: Process_p, Codable, Sendable {
     public var base: DataSizeBase {
         DataSizeBase(rawValue: Store.shared.string(key: "\(ModuleType.disk.stringValue)_base", defaultValue: "byte")) ?? .byte
     }
     public var speedUnit: String {
-        networkSpeedUnit(from: Store.shared.string(key: "\(ModuleType.disk.stringValue)_speedUnit", defaultValue: NetworkSpeedUnitAuto)).key
+        networkSpeedSizeUnit(from: Store.shared.string(key: "\(ModuleType.disk.stringValue)_speedUnit", defaultValue: NetworkSpeedUnitAuto))?.key ?? NetworkSpeedUnitAuto
     }
     
     public var pid: Int
     public var name: String
-    public var icon: NSImage {
+    @MainActor public var icon: NSImage {
         ProcessIconCache.shared.icon(for: self.pid)
     }
     
@@ -195,12 +148,6 @@ public struct Disk_process: Process_p, Codable {
         self.name = name
         self.read = read
         self.write = write
-        
-        if let app = NSRunningApplication(processIdentifier: pid_t(pid)) {
-            if let name = app.localizedName {
-                self.name = name
-            }
-        }
     }
 }
 
@@ -282,9 +229,8 @@ public class Disk: Module {
         self.settingsView.callbackWhenUpdateNumberOfProcesses = { [weak self] in
             self?.popupView.numberOfProcessesUpdated()
             self?.previewView.numberOfProcessesUpdated()
-            DispatchQueue.global(qos: .background).async {
-                self?.processReader?.read()
-            }
+            let reader = self?.processReader
+            DispatchQueue.global(qos: .utility).async { reader?.read() }
         }
         
         self.setReaders([self.capacityReader, self.activityReader, self.processReader, self.smartReader])

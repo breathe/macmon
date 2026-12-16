@@ -15,7 +15,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "9A1410F4229E721100D29793"
-               BuildableName = "Stats.app"
+               BuildableName = "macmon.app"
                BlueprintName = "Stats"
                ReferencedContainer = "container:Stats.xcodeproj">
             </BuildableReference>
@@ -29,7 +29,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "5CFE492629264DF1000F2856"
-               BuildableName = "eu.exelban.Stats.SMC.Helper"
+               BuildableName = "net.breatheoften.macstats.SMC.Helper"
                BlueprintName = "Helper"
                ReferencedContainer = "container:Stats.xcodeproj">
             </BuildableReference>
@@ -45,7 +45,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "9A1410F4229E721100D29793"
-            BuildableName = "Stats.app"
+            BuildableName = "macmon.app"
             BlueprintName = "Stats"
             ReferencedContainer = "container:Stats.xcodeproj">
          </BuildableReference>
@@ -58,6 +58,16 @@
                BlueprintIdentifier = "9AAC5E29280ACC120043D892"
                BuildableName = "Tests.xctest"
                BlueprintName = "Tests"
+               ReferencedContainer = "container:Stats.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "ACA99C9230B6C89700DD9B7A"
+               BuildableName = "UITests.xctest"
+               BlueprintName = "UITests"
                ReferencedContainer = "container:Stats.xcodeproj">
             </BuildableReference>
          </TestableReference>
@@ -78,7 +88,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "9A1410F4229E721100D29793"
-            BuildableName = "Stats.app"
+            BuildableName = "macmon.app"
             BlueprintName = "Stats"
             ReferencedContainer = "container:Stats.xcodeproj">
          </BuildableReference>
@@ -125,7 +135,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "9A1410F4229E721100D29793"
-            BuildableName = "Stats.app"
+            BuildableName = "macmon.app"
             BlueprintName = "Stats"
             ReferencedContainer = "container:Stats.xcodeproj">
          </BuildableReference>

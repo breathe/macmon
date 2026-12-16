@@ -1,14 +1,3 @@
-//
-//  constants.swift
-//  Kit
-//
-//  Created by Serhiy Mytrovtsiy on 15/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
 
 public struct Popup_c_s {
@@ -51,7 +40,7 @@ public struct Constants {
     public static let defaultProcessIcon = NSWorkspace.shared.icon(forFile: "/bin/bash")
 }
 
-public enum ModuleType: Int {
+nonisolated public enum ModuleType: Int, Sendable {
     case CPU
     case RAM
     case GPU
@@ -64,6 +53,7 @@ public enum ModuleType: Int {
     case remote
     
     case combined
+    case provable
     
     public var stringValue: String {
         switch self {
@@ -78,6 +68,7 @@ public enum ModuleType: Int {
         case .clock: return "Clock"
         case .remote: return "Remote"
         case .combined: return ""
+        case .provable: return "Provable"
         }
     }
     

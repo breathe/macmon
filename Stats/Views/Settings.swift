@@ -1,15 +1,5 @@
-//
-//  Settings.swift
-//  Stats
-//
-//  Created by Serhiy Mytrovtsiy on 12/04/2020.
-//  Using Swift 5.0.
-//  Running on macOS 10.15.
-//
-//  Copyright © 2020 Serhiy Mytrovtsiy. All rights reserved.
-//
-
 import Cocoa
+import SwiftUI
 import Kit
 
 public extension NSToolbarItem.Identifier {
@@ -19,7 +9,7 @@ public extension NSToolbarItem.Identifier {
 
 class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
     private static let size: CGSize = CGSize(width: 720, height: 480)
-    private static let frameAutosaveName = "eu.exelban.Stats.Settings.WindowFrame"
+    private static let frameAutosaveName = "net.breatheoften.macstats.Settings.WindowFrame"
     
     internal var onClose: (() -> Void)?
     
@@ -65,11 +55,10 @@ class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
         
         contentItem.minimumThickness = 540
         
-        let newToolbar = NSToolbar(identifier: "eu.exelban.Stats.Settings.Toolbar")
+        let newToolbar = NSToolbar(identifier: "net.breatheoften.macstats.Settings.Toolbar")
         newToolbar.allowsUserCustomization = false
         newToolbar.autosavesConfiguration = true
         newToolbar.displayMode = .default
-        newToolbar.showsBaselineSeparator = true
         newToolbar.delegate = self
         
         self.toolbar = newToolbar
@@ -81,12 +70,15 @@ class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
         self.isRestorable = true
         self.isReleasedWhenClosed = false
         self.delegate = self
-        self.setFrameAutosaveName(SettingsWindow.frameAutosaveName)
-        if !self.setFrameUsingName(SettingsWindow.frameAutosaveName) {
+        self.minSize = NSSize(width: SettingsWindow.size.width, height: SettingsWindow.size.height-Constants.Popup.headerHeight)
+        // UI tests neither restore nor save the window's frame (it lives in the user's own preferences).
+        if !Store.uiTesting { self.setFrameAutosaveName(SettingsWindow.frameAutosaveName) }
+        // A saved frame smaller than the minimum (e.g. from a squeezed layout) is not restored.
+        if Store.uiTesting || !self.setFrameUsingName(SettingsWindow.frameAutosaveName) || self.frame.width < self.minSize.width || self.frame.height < self.minSize.height {
+            self.setContentSize(SettingsWindow.size)
             self.positionCenter()
         }
         self.setIsVisible(false)
-        self.minSize = NSSize(width: SettingsWindow.size.width, height: SettingsWindow.size.height-Constants.Popup.headerHeight)
         
         let windowController = NSWindowController()
         windowController.window = self
@@ -251,14 +243,11 @@ class SettingsWindow: NSWindow, NSWindowDelegate, NSToolbarDelegate {
     }
     
     private func positionCenter() {
-        guard let screen = NSScreen.main else {
+        guard let screen = windowScreen else {
             self.center()
             return
         }
-        self.setFrameOrigin(NSPoint(
-            x: (screen.frame.width - SettingsWindow.size.width)/2,
-            y: ((screen.frame.height - SettingsWindow.size.height)/1.75)
-        ))
+        self.setFrameOrigin(centeredOrigin(for: self.frame.size, on: screen))
     }
 }
 
@@ -321,67 +310,34 @@ private class MainView: NSView {
 
 // MARK: - Sidebar
 
-private class SidebarView: NSStackView {
-    private let scrollView: ScrollableStackView
-    
-    private let supportPopover = NSPopover()
-    private var pauseButton: NSButton? = nil
-    
-    private var pauseState: Bool {
-        get { Store.shared.bool(key: "pause", defaultValue: false) }
-        set { Store.shared.set(key: "pause", value: newValue) }
-    }
-    
-    private var dashboardIcon: NSImage { NSImage(systemSymbolName: "circle.grid.3x3.fill", accessibilityDescription: nil)! }
-    private var settingsIcon: NSImage { iconFromSymbol(name: "gear", scale: .large) }
-    private var bugIcon: NSImage { iconFromSymbol(name: "ladybug", scale: .large) }
-    private var supportIcon: NSImage { iconFromSymbol(name: "heart.fill", scale: .large) }
-    private var pauseIcon: NSImage { iconFromSymbol(name: "pause.fill", scale: .large) }
-    private var resumeIcon: NSImage { iconFromSymbol(name: "play.fill", scale: .large) }
-    private var closeIcon: NSImage { iconFromSymbol(name: "power", scale: .large) }
+// The settings window's sidebar: Dashboard, the modules, and buttons for app settings, pause and quit.
+@Observable
+private final class SidebarModel {
+    var selected: String? = nil
+    var modules: [(name: String, icon: NSImage?)] = []
+    var paused = Store.shared.bool(key: "pause", defaultValue: false)
+}
+
+private class SidebarView: NSView {
+    private let model = SidebarModel()
     
     override init(frame: NSRect) {
-        self.scrollView = ScrollableStackView(frame: NSRect(x: 0, y: 0, width: frame.width, height: frame.height))
-        self.scrollView.stackView.spacing = 0
-        self.scrollView.stackView.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        
         super.init(frame: frame)
-        self.orientation = .vertical
-        self.spacing = 0
         self.widthAnchor.constraint(equalToConstant: frame.width).isActive = true
-        
-        let spacer = NSView()
-        spacer.heightAnchor.constraint(equalToConstant: 10).isActive = true
-        
-        self.scrollView.stackView.addArrangedSubview(MenuItem(icon: self.dashboardIcon, title: "Dashboard"))
-        self.scrollView.stackView.addArrangedSubview(spacer)
-        
-        self.supportPopover.behavior = .transient
-        self.supportPopover.contentViewController = self.supportView()
-        
-        let additionalButtons: NSStackView = NSStackView(frame: NSRect(x: 0, y: 0, width: frame.width, height: 45))
-        additionalButtons.heightAnchor.constraint(equalToConstant: 45).isActive = true
-        additionalButtons.orientation = .horizontal
-        additionalButtons.distribution = .fillEqually
-        additionalButtons.alignment = .centerY
-        additionalButtons.spacing = 0
-        
-        let pauseButton = self.makeButton(title: localizedString("Pause the Stats"), image: self.pauseState ? self.resumeIcon : self.pauseIcon, action: #selector(self.togglePause))
-        self.pauseButton = pauseButton
-        
-        additionalButtons.addArrangedSubview(self.makeButton(title: localizedString("Settings"), image: self.settingsIcon, action: #selector(self.openSettings)))
-        additionalButtons.addArrangedSubview(self.makeButton(title: localizedString("Support the application"), image: self.supportIcon, action: #selector(self.donate)))
-        additionalButtons.addArrangedSubview(self.makeButton(title: localizedString("Report a bug"), image: self.bugIcon, action: #selector(self.reportBug)))
-        additionalButtons.addArrangedSubview(pauseButton)
-        additionalButtons.addArrangedSubview(self.makeButton(title: localizedString("Close application"), image: self.closeIcon, action: #selector(self.closeApp)))
-        
-        self.addArrangedSubview(self.scrollView)
-        self.addArrangedSubview(additionalButtons)
-        
+        let host = NSHostingView(rootView: SidebarContent(model: self.model))
+        host.sizingOptions = [] // fills the sidebar; a list's ideal size must not limit the window
+        host.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: self.trailingAnchor),
+            host.topAnchor.constraint(equalTo: self.topAnchor),
+            host.bottomAnchor.constraint(equalTo: self.bottomAnchor)
+        ])
         NotificationCenter.default.addObserver(self, selector: #selector(self.listenForPause), name: .pause, object: nil)
     }
     
-    deinit {
+    isolated deinit {
         NotificationCenter.default.removeObserver(self, name: .pause, object: nil)
     }
     
@@ -389,187 +345,82 @@ private class SidebarView: NSStackView {
         fatalError("init(coder:) has not been implemented")
     }
     
+    // Selects a page and opens it (the window shows it when it gets the notification).
     fileprivate func openMenu(_ title: String) {
-        self.scrollView.stackView.subviews.forEach({ (m: NSView) in
-            if let menu = m as? MenuItem {
-                if menu.title == title {
-                    menu.activate()
-                } else {
-                    menu.reset()
-                }
-            }
-        })
+        guard self.model.selected != title else { return }
+        self.model.selected = title
+        NotificationCenter.default.post(name: .openModuleSettings, object: nil, userInfo: ["module": title])
     }
     
     fileprivate func setModules(_ list: [Module]) {
-        list.reversed().forEach { (m: Module) in
-            if !m.available { return }
-            let menu: NSView = MenuItem(icon: m.config.icon, title: m.config.name)
-            self.scrollView.stackView.insertArrangedSubview(menu, at: 2)
-        }
-    }
-    
-    private func makeButton(title: String, image: NSImage, action: Selector) -> NSButton {
-        let button = NSButton()
-        button.title = title
-        button.toolTip = title
-        button.bezelStyle = .regularSquare
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.imageScaling = .scaleNone
-        button.image = image
-        button.contentTintColor = .secondaryLabelColor
-        button.isBordered = false
-        button.action = action
-        button.target = self
-        button.focusRingType = .none
-        button.widthAnchor.constraint(equalToConstant: 33).isActive = true
-        
-        let rect = NSRect(x: 0, y: 0, width: 33, height: 45)
-        let trackingArea = NSTrackingArea(
-            rect: rect,
-            options: [NSTrackingArea.Options.activeAlways, NSTrackingArea.Options.mouseEnteredAndExited, NSTrackingArea.Options.activeInActiveApp],
-            owner: self,
-            userInfo: ["button": title]
-        )
-        self.addTrackingArea(trackingArea)
-        
-        return button
-    }
-    
-    private func supportView() -> NSViewController {
-        let vc: NSViewController = NSViewController(nibName: nil, bundle: nil)
-        let view: NSStackView = NSStackView(frame: NSRect(x: 0, y: 0, width: 220, height: 54))
-        view.spacing = 10
-        view.edgeInsets = NSEdgeInsets(top: 0, left: 15, bottom: 0, right: 0)
-        view.orientation = .horizontal
-        
-        let systemStats = SupportButtonView(name: "System Stats", image: "Stats", action: {
-            NSWorkspace.shared.open(URL(string: "https://www.system-stats.com")!)
-        })
-        let github = SupportButtonView(name: "GitHub Sponsors", image: "github", action: {
-            NSWorkspace.shared.open(URL(string: "https://github.com/sponsors/exelban")!)
-        })
-        let paypal = SupportButtonView(name: "PayPal", image: "paypal", action: {
-            NSWorkspace.shared.open(URL(string: "https://www.paypal.com/donate?hosted_button_id=3DS5JHDBATMTC")!)
-        })
-        let koFi = SupportButtonView(name: "Ko-fi", image: "ko-fi", action: {
-            NSWorkspace.shared.open(URL(string: "https://ko-fi.com/exelban")!)
-        })
-        let patreon = SupportButtonView(name: "Patreon", image: "patreon", action: {
-            NSWorkspace.shared.open(URL(string: "https://patreon.com/exelban")!)
-        })
-        
-        view.addArrangedSubview(systemStats)
-        view.addArrangedSubview(github)
-        view.addArrangedSubview(paypal)
-        view.addArrangedSubview(koFi)
-        view.addArrangedSubview(patreon)
-        
-        vc.view = view
-        return vc
-    }
-    
-    @objc private func openSettings() {
-        NotificationCenter.default.post(name: .openModuleSettings, object: nil, userInfo: ["module": "Settings"])
-    }
-    
-    @objc private func reportBug() {
-        NSWorkspace.shared.open(URL(string: "https://github.com/exelban/stats/issues/new?template=bug_report.yml")!)
-    }
-    
-    @objc private func donate(_ sender: NSButton) {
-        self.supportPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: NSRectEdge.minY)
-    }
-    
-    @objc private func closeApp(_ sender: NSButton) {
-        NSApp.terminate(sender)
-    }
-    
-    @objc private func togglePause() {
-        self.pauseState = !self.pauseState
-        self.pauseButton?.toolTip = localizedString(self.pauseState ? "Resume the Stats" : "Pause the Stats")
-        self.pauseButton?.image = self.pauseState ? self.resumeIcon : self.pauseIcon
-        NotificationCenter.default.post(name: .pause, object: nil, userInfo: ["state": self.pauseState])
+        self.model.modules = list.filter(\.available).map { ($0.config.name, $0.config.icon) }
     }
     
     @objc func listenForPause() {
-        self.pauseButton?.toolTip = localizedString(self.pauseState ? "Resume the Stats" : "Pause the Stats")
-        self.pauseButton?.image = self.pauseState ? self.resumeIcon : self.pauseIcon
+        self.model.paused = Store.shared.bool(key: "pause", defaultValue: false)
     }
 }
 
-private class MenuItem: NSView {
-    fileprivate let title: String
+private struct SidebarContent: View {
+    @Bindable var model: SidebarModel
     
-    private var active: Bool = false
-    private var imageView: NSImageView? = nil
-    private var titleView: NSTextField? = nil
-    
-    init(icon: NSImage?, title: String) {
-        self.title = title
-        
-        super.init(frame: NSRect.zero)
-        
-        self.wantsLayer = true
-        self.layer?.cornerRadius = 5
-        
-        var toolTip = ""
-        if title == "Settings" {
-            toolTip = localizedString("Open application settings")
-        } else if title == "Dashboard" {
-            toolTip = localizedString("Open dashboard")
-        } else {
-            toolTip = localizedString("Open \(title) settings")
+    var body: some View {
+        VStack(spacing: 0) {
+            // A click selects and opens the page; the window then calls openMenu, which is a no-op.
+            List(selection: Binding(get: { self.model.selected }, set: { title in
+                self.model.selected = title
+                if let title { NotificationCenter.default.post(name: .openModuleSettings, object: nil, userInfo: ["module": title]) }
+            })) {
+                SidebarRow(title: "Dashboard", icon: Image(systemName: "circle.grid.3x3.fill"), help: "Open dashboard")
+                    .tag("Dashboard")
+                    .accessibilityIdentifier("sidebar_Dashboard")
+                Section {
+                    ForEach(self.model.modules, id: \.name) { module in
+                        SidebarRow(title: module.name, icon: module.icon.map { Image(nsImage: $0) }, help: "Open \(module.name) settings")
+                            .tag(module.name)
+                            .accessibilityIdentifier("sidebar_\(module.name)")
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            HStack(spacing: 0) {
+                self.button("Settings", "gear") {
+                    NotificationCenter.default.post(name: .openModuleSettings, object: nil, userInfo: ["module": "Settings"])
+                }
+                self.button(self.model.paused ? "Resume the Stats" : "Pause the Stats", self.model.paused ? "play.fill" : "pause.fill") {
+                    let paused = !Store.shared.bool(key: "pause", defaultValue: false)
+                    Store.shared.set(key: "pause", value: paused)
+                    self.model.paused = paused
+                    NotificationCenter.default.post(name: .pause, object: nil, userInfo: ["state": paused])
+                }
+                self.button("Close application", "power") { NSApp.terminate(nil) }
+            }
+            .frame(height: 45)
         }
-        self.toolTip = toolTip
-        
-        let imageView = NSImageView()
-        if icon != nil {
-            imageView.image = icon!
+    }
+    
+    private func button(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 14)).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
         }
-        imageView.frame = NSRect(x: 8, y: (32 - 18)/2, width: 18, height: 18)
-        imageView.wantsLayer = true
-        imageView.contentTintColor = .labelColor
-        self.imageView = imageView
-        
-        let titleView = TextView(frame: NSRect(x: 34, y: ((32 - 16)/2) + 1, width: 100, height: 16))
-        titleView.textColor = .labelColor
-        titleView.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        titleView.stringValue = localizedString(title)
-        self.titleView = titleView
-        
-        self.addSubview(imageView)
-        self.addSubview(titleView)
-        
-        NSLayoutConstraint.activate([
-            self.heightAnchor.constraint(equalToConstant: 32)
-        ])
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help(localizedString(title))
     }
+}
+
+private struct SidebarRow: View {
+    let title: String
+    let icon: Image?
+    let help: String
     
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    override func mouseDown(with: NSEvent) {
-        self.activate()
-    }
-    
-    fileprivate func activate() {
-        guard !self.active else { return }
-        self.active = true
-        
-        NotificationCenter.default.post(name: .openModuleSettings, object: nil, userInfo: ["module": self.title])
-        
-        self.layer?.backgroundColor = NSColor.selectedContentBackgroundColor.cgColor
-        self.imageView?.contentTintColor = .white
-        self.titleView?.textColor = .white
-    }
-    
-    fileprivate func reset() {
-        self.layer?.backgroundColor = .clear
-        self.imageView?.contentTintColor = .labelColor
-        self.titleView?.textColor = .labelColor
-        self.active = false
+    var body: some View {
+        SwiftUI.Label {
+            Text(localizedString(self.title))
+        } icon: {
+            if let icon = self.icon { icon.resizable().scaledToFit().frame(width: 18, height: 18) }
+        }
+        .help(localizedString(self.help))
     }
 }
 
