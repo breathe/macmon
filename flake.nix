@@ -149,9 +149,11 @@
           # Exit 75 (the display asleep or the screen locked, before or during the recording): not
           # measured now, which is no failure and stores no pass; it is run again later.
           notNow = 75;
-          # Measured while nobody is at the Mac, so it runs of itself (`provable due`, at the
-          # machine's follower) rather than with every commit; a pass holds the schedule an hour.
-          on = { every = 3600; };
+          # Run only when named (`provable check idle_cost`), not on a schedule: as a quiet check it
+          # holds the machine while it waits for it, so a scheduled run could stop every other
+          # project's steps (Dec 16, 2026: 20 minutes behind another build's download). Its pass
+          # is reused while the release build and the budget are unchanged.
+          on = { named = true; };
           # One line kept with every outcome (the reading, or why there is none), shown by
           # `provable status` and macmon's provable module.
           summary = "SUMMARY";

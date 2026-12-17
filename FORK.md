@@ -300,7 +300,9 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   unlocked, no keyboard or mouse input for a minute and none during the recording; otherwise it
   exits 75 ("not now", provable's `notNow`), which is no failure. With someone at the Mac the
   reading was 49.6–51.9 M instructions/s against 45.5 at rest, since what they do changes what
-  macmon redraws. It runs of itself hourly (`on.every`, provable's `due`), not when a commit is
+  macmon redraws. It ran of itself hourly (`on.every`, provable's `due`) until Dec 16, 2026, when a
+  scheduled run waiting for the machine behind another project's 20-minute download held every
+  other step on the Mac with it; it now runs only when named (`on.named`), not when a commit is
   admitted, and `quiet = true` keeps every other provable step on the machine out while it
   measures. Its one-line `summary` (the reading, or why there is none) shows in
   `provable status` and the provable module. It launches the test copy with `open`, not as its

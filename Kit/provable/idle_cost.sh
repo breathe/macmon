@@ -7,9 +7,9 @@
 # Mac: what someone does changes the values macmon redraws, so the reading would not be of macmon
 # at rest. When the display is asleep, the screen locked, or there was keyboard or mouse input in
 # the last minute or during the recording, it exits 75: the check declares `notNow = 75`
-# (flake.nix), so provable records "could not measure now" rather than a failure, and it is due
-# again at the next look. It is a scheduled check (`on.every`, run by `provable due`), not part of
-# admitting a commit.
+# (flake.nix), so provable records "could not measure now" rather than a failure, and stores
+# no pass: run it again later. It runs only when named (`on.named`: `provable check idle_cost`), not
+# on a schedule and not as part of admitting a commit.
 set -euo pipefail
 
 : "${RELEASE:?the check consumes RELEASE}" "${OUT:?the check declares outputs OUT}"
@@ -75,7 +75,7 @@ fi
 /usr/bin/caffeinate -d -t $((settle + seconds + 60)) &
 awake=$!
 # Launched through LaunchServices, as an app, not as this script's child: a child takes on the
-# task policy of whatever started the check, and `provable due` runs from a launch agent with
+# task policy of whatever started the check, and `provable due` ran it from a launch agent with
 # ProcessType Background, whose throttling (slow cores, coarser timers) reads as half again the
 # CPU and wakeups of the same build at the same moment (1.5-1.7% and 11-12/s against 0.6-0.8% and
 # 6-7/s, Dec 9 2026). The installed macmon runs from its own agent as an interactive process.
