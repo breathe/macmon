@@ -61,7 +61,7 @@ struct ProvablePopupView: View {
                             Line(text: "+ \((machine.held?.count ?? 0) - 3) " + localizedString("more"))
                         }
                         ForEach(Array((machine.waiting ?? []).enumerated()), id: \.offset) { _, waiter in
-                            Line(text: localizedString("Waiting for a quiet machine:") + " " + waiter)
+                            Line(text: localizedString("Waiting for the machine to itself:") + " " + waiter)
                         }
                     }
                 }

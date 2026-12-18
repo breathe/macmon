@@ -128,7 +128,7 @@ the Release app at rest with default settings and fails over `Kit/provable/budge
 It measures only while nobody is at the Mac (display on, screen unlocked, no input for a minute
 and none during the recording); otherwise it exits 75, "not now" (`notNow`), which is no failure.
 So it is not part of admitting a commit, and it runs only when named (`on.named`: `provable check
-idle_cost`, with nobody at the Mac), never on a schedule: it is `quiet`, so while it waits for the
+idle_cost`, with nobody at the Mac), never on a schedule: it is `exclusive`, so while it waits for the
 machine every other provable step on the Mac waits too. Run it after a change to readers, widgets,
 timers or the helper. New build state goes in a
 slot or the outputs, never a new DerivedData folder elsewhere. Never run two `provable check`s at

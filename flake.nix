@@ -143,13 +143,14 @@
           consumes = { RELEASE = "release"; };
           outputs = "OUT";
           timeout = 300;
-          # A measurement on a quiet machine: no other step of provable's (this run's build, another
-          # worktree's, another repository's) runs beside it; `output.machine` records the wait.
-          quiet = true;
+          # The machine to itself while it measures (`exclusive`): no other step of provable's (this
+          # run's build, another worktree's, another repository's) runs beside it; `output.machine`
+          # records the wait.
+          exclusive = true;
           # Exit 75 (the display asleep or the screen locked, before or during the recording): not
           # measured now, which is no failure and stores no pass; it is run again later.
           notNow = 75;
-          # Run only when named (`provable check idle_cost`), not on a schedule: as a quiet check it
+          # Run only when named (`provable check idle_cost`), not on a schedule: as an exclusive check it
           # holds the machine while it waits for it, so a scheduled run could stop every other
           # project's steps (Dec 16, 2026: 20 minutes behind another build's download). Its pass
           # is reused while the release build and the budget are unchanged.
@@ -187,7 +188,7 @@
           each = { VIEW = "views"; };
           outputs = "OUT";
           timeout = 300;
-          quiet = true;
+          exclusive = true;
           notNow = 75;
           on = { named = true; };
           summary = "SUMMARY";

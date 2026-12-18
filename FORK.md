@@ -303,7 +303,7 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   macmon redraws. It ran of itself hourly (`on.every`, provable's `due`) until Dec 16, 2026, when a
   scheduled run waiting for the machine behind another project's 20-minute download held every
   other step on the Mac with it; it now runs only when named (`on.named`), not when a commit is
-  admitted, and `quiet = true` keeps every other provable step on the machine out while it
+  admitted, and `exclusive = true` (provable's `quiet` until Dec 2026) keeps every other provable step on the machine out while it
   measures. Its one-line `summary` (the reading, or why there is none) shows in
   `provable status` and the provable module. It launches the test copy with `open`, not as its
   own child: `due` runs from a launch agent with `ProcessType` Background, and a child inherits

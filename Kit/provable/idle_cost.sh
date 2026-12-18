@@ -13,7 +13,7 @@
 set -euo pipefail
 
 : "${RELEASE:?the check consumes RELEASE}" "${OUT:?the check declares outputs OUT}"
-# Nothing of provable's runs beside it: the check declares `quiet = true` (flake.nix).
+# Nothing of provable's runs beside it: the check declares `exclusive = true` (flake.nix).
 settle=20 seconds=60
 app="$RELEASE/macmon.app/Contents/MacOS/macmon"
 budget_cpu=$(awk '$1 == "cpu_percent" {print $2}' Kit/provable/budget)
