@@ -106,10 +106,10 @@ Build and test through **provable** (`flake.nix`, `Kit/provable/`), never with a
 `-derivedDataPath` folders:
 
 ```sh
-nix run --inputs-from . provable#provable -- admit main       # HEAD: check, gate, publish the channel (clean tree)
+nix run --inputs-from . provable#provable -- admit main       # HEAD: prove, judge, publish the channel (clean tree)
 nix run --inputs-from . provable#provable -- prove            # toolchain, invariants, build, release, unit_tests
 nix run --inputs-from . provable#provable -- prove idle_cost  # the at-rest measurement, only when named
-nix run --inputs-from . provable#provable -- gate main        # did this commit pass? (publishes when it did)
+nix run --inputs-from . provable#provable -- admit --only-judge main  # did this commit pass? Runs nothing (publishes when it did)
 nix run --inputs-from . provable#provable -- update toolchain  # after an Xcode upgrade; commit it
 # one-off xcodebuild in a check's slot (a single test, say); unrecorded:
 nix run --inputs-from . provable#provable -- run build -- Kit/provable/xcodebuild.sh \
