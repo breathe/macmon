@@ -57,7 +57,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             exit(HealthCommand.run(Array(CommandLine.arguments.dropFirst(2))))
         }
         // `macmon trace --root PID --out FILE`: provable's observer (Stats/TraceCommand.swift).
-        // `provable check --observer PROGRAM` starts PROGRAM with `--root PID --out FILE` alone.
+        // `provable prove --observer PROGRAM` starts PROGRAM with `--root PID --out FILE` alone.
         if CommandLine.arguments.dropFirst().first == "trace" {
             exit(TraceCommand.run(Array(CommandLine.arguments.dropFirst(2))))
         }

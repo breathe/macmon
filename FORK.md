@@ -225,7 +225,7 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   after a check borrows the service: one macmon, from the place, started by launchd; the helper
   enabled, run from inside the place, answering at the installed version.
 - **provable's observer: `macmon trace`** (helper 1.10.0, Dec 2026): `macmon trace --root PID
-  --out FILE` (also `macmon --root PID --out FILE`, the form `provable check --observer PROGRAM`
+  --out FILE` (also `macmon --root PID --out FILE`, the form `provable prove --observer PROGRAM`
   starts) asks the helper to `watch` a process and everything descended from it, and writes what
   they do as JSON lines in provable's observer format (fork, exec, exit, open with mode, failed
   opens, `resolved: false`, lost, expiring, and a last `observed` line with why it ended).
@@ -249,7 +249,7 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   directories are followed from the trace (inherited at fork, `chdir`, re-read at exec, uncertain
   after a `posix_spawn` that may set one); and the kernel's "exit" also fires right after every
   exec, so an exit counts only if the process is gone or a zombie 2 ms later. Observed
-  `provable check` of build and unit_tests: no events lost, never behind, about 1.2 M kernel
+  `provable prove` of build and unit_tests: no events lost, never behind, about 1.2 M kernel
   events/s machine-wide and 10–18% of a core in the helper while a run is observed (nothing when
   none is); about a sixth of opens unresolved (8,022 of 48,077), two thirds of them remainders
   after a framework's `Versions/Current` link (`A/Resources/Info.plist`) closed before the
@@ -289,7 +289,7 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   lists test copies apart (`test_copies` in `--json`): a deployment's health check, run while
   idle_cost's or view_cost's test copy is up, would otherwise fail and roll the build back.
 - **`view_cost`: what an open detail view costs** (Dec 2026, provable family check, run only when
-  named: `provable check view_cost`, or one view as `view_cost.popup_CPU`): one step per view that
+  named: `provable prove view_cost`, or one view as `view_cost.popup_CPU`): one step per view that
   `views` lists (each module's popup, pinned open by the test-only `--open-popup <Module>` flag;
   each module's settings page with its preview; the Dashboard page; the combined popup), measured
   as idle_cost measures the app at rest, with the same "not now" rules. Budgets are in
@@ -347,7 +347,7 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
 Build, then scan the binaries for hosts:
 
 ```sh
-nix run --inputs-from . provable#provable -- check release
+nix run --inputs-from . provable#provable -- prove release
 find ~/.cache/provable/release-no_shell-*/cache/DERIVED/Build/Products/Release/macmon.app \
   -type f -perm +111 -print0 | xargs -0 strings | grep -oE "https?://[^ \"]+" | sort -u
 ```

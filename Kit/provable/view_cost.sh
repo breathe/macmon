@@ -7,7 +7,7 @@
 # when the view closed or the reading is over its line in Kit/provable/view_budget (a view with no
 # line yet is only reported). Like idle_cost it needs the display on, the screen unlocked and
 # nobody at the Mac; otherwise it exits 75 ("not now", `notNow`). It runs only when named
-# (`on.named`): `provable check view_cost`, or one member by its name.
+# (`on.named`): `provable prove view_cost`, or one member by its name.
 set -euo pipefail
 
 : "${RELEASE:?the check consumes RELEASE}" "${OUT:?the check declares outputs OUT}" "${VIEW:?the family sets VIEW}"

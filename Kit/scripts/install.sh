@@ -12,8 +12,8 @@ DEST="/Applications/macmon.app"
 BUNDLE_ID="net.breatheoften.macstats"
 
 cd "$ROOT"
-echo "Building macmon (provable check release)..."
-records=$(nix run --inputs-from . provable#provable -- check release | tee /dev/stderr | sed -n 's/^records: //p')
+echo "Building macmon (provable prove release)..."
+records=$(nix run --inputs-from . provable#provable -- prove release | tee /dev/stderr | sed -n 's/^records: //p')
 step=$(ls "$records"/steps/*release*.json | head -1)
 outputs=$(plutil -extract output.outputs.path raw -o - "$step")
 BUILT="$outputs/macmon.app"

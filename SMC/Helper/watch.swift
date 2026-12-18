@@ -4,7 +4,7 @@ import Synchronization
 
 // A watch: follows one process and everything descended from it through the kernel's trace, and
 // writes what they do to a file the caller opened, one JSON object to a line, as it happens. The
-// lines are provable's observer format (`provable check --observer`; provable's
+// lines are provable's observer format (`provable prove --observer`; provable's
 // crates/provable_cli/src/observe.rs): `observer` (ready, covers), `fork`, `exec`, `exit`, `open`
 // (mode, `ok: false` for a failed open, `resolved: false` for a path it could not make whole),
 // `lost`, `expiring`, and last `observed` with why it ended.

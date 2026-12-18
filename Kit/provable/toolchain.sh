@@ -2,7 +2,7 @@
 # provable check `toolchain` (generates, always): writes the pin of this Mac's Xcode, exactly as
 # Kit/provable/toolchain should read. provable fails the check when the committed file differs and
 # `provable update toolchain` writes it; the other checks need this one, so they never run under
-# an Xcode their key doesn't name. Runs on every `provable check`, so it stays cheap (two lookups).
+# an Xcode their key doesn't name. Runs on every `provable prove`, so it stays cheap (two lookups).
 set -euo pipefail
 
 : "${GENERATED:?the check declares generates GENERATED}"

@@ -3,7 +3,7 @@ import Darwin
 import Synchronization
 import Kit
 
-// `macmon trace --root PID --out FILE`: provable's observer (`provable check --observer`; its
+// `macmon trace --root PID --out FILE`: provable's observer (`provable prove --observer`; its
 // crates/provable_cli/src/observe.rs). The helper follows PID and everything descended from it
 // through the kernel's trace and writes what they do to FILE as JSON lines (SMC/Helper/watch.swift).
 //

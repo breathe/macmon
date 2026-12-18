@@ -3,7 +3,7 @@
 # checks (a single test, a clean): reuses the slot's DerivedData instead of making another.
 #   nix run --inputs-from . provable#provable -- run build -- Kit/provable/xcodebuild.sh \
 #       test -scheme Stats -only-testing:Tests/GPUTests
-# Unrecorded: `provable check` is what counts. Runs with the check's host environment (PATH, HOME).
+# Unrecorded: `provable prove` is what counts. Runs with the check's host environment (PATH, HOME).
 set -euo pipefail
 
 : "${DERIVED:?run through a check that declares cache DERIVED (build or release)}"

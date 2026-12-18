@@ -150,7 +150,7 @@
           # Exit 75 (the display asleep or the screen locked, before or during the recording): not
           # measured now, which is no failure and stores no pass; it is run again later.
           notNow = 75;
-          # Run only when named (`provable check idle_cost`), not on a schedule: as an exclusive check it
+          # Run only when named (`provable prove idle_cost`), not on a schedule: as an exclusive check it
           # holds the machine while it waits for it, so a scheduled run could stop every other
           # project's steps (Dec 16, 2026: 20 minutes behind another build's download). Its pass
           # is reused while the release build and the budget are unchanged.
@@ -177,7 +177,7 @@
 
         # What the app costs with one detail view held open (a module's popup, pinned; a settings
         # page with its preview), one step per view, against Kit/provable/view_budget, read as
-        # idle_cost reads. Run only when named (`provable check view_cost`): about 85 s a view.
+        # idle_cost reads. Run only when named (`provable prove view_cost`): about 85 s a view.
         view_cost = xcodeCheck {
           command = [ ./Kit/provable/view_cost.sh ];
           inputs = lib.fileset.toSource {

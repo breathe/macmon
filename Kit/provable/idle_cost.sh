@@ -8,7 +8,7 @@
 # at rest. When the display is asleep, the screen locked, or there was keyboard or mouse input in
 # the last minute or during the recording, it exits 75: the check declares `notNow = 75`
 # (flake.nix), so provable records "could not measure now" rather than a failure, and stores
-# no pass: run it again later. It runs only when named (`on.named`: `provable check idle_cost`), not
+# no pass: run it again later. It runs only when named (`on.named`: `provable prove idle_cost`), not
 # on a schedule and not as part of admitting a commit.
 set -euo pipefail
 

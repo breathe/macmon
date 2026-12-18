@@ -107,8 +107,8 @@ Build and test through **provable** (`flake.nix`, `Kit/provable/`), never with a
 
 ```sh
 nix run --inputs-from . provable#provable -- admit main       # HEAD: check, gate, publish the channel (clean tree)
-nix run --inputs-from . provable#provable -- check            # toolchain, invariants, build, release, unit_tests
-nix run --inputs-from . provable#provable -- check idle_cost  # the at-rest measurement, only when named
+nix run --inputs-from . provable#provable -- prove            # toolchain, invariants, build, release, unit_tests
+nix run --inputs-from . provable#provable -- prove idle_cost  # the at-rest measurement, only when named
 nix run --inputs-from . provable#provable -- gate main        # did this commit pass? (publishes when it did)
 nix run --inputs-from . provable#provable -- update toolchain  # after an Xcode upgrade; commit it
 # one-off xcodebuild in a check's slot (a single test, say); unrecorded:
@@ -127,11 +127,11 @@ and `provable update toolchain` rewrites it; committing that moves the keys. `id
 the Release app at rest with default settings and fails over `Kit/provable/budget` (invariant 10).
 It measures only while nobody is at the Mac (display on, screen unlocked, no input for a minute
 and none during the recording); otherwise it exits 75, "not now" (`notNow`), which is no failure.
-So it is not part of admitting a commit, and it runs only when named (`on.named`: `provable check
+So it is not part of admitting a commit, and it runs only when named (`on.named`: `provable prove
 idle_cost`, with nobody at the Mac), never on a schedule: it is `exclusive`, so while it waits for the
 machine every other provable step on the Mac waits too. Run it after a change to readers, widgets,
 timers or the helper. New build state goes in a
-slot or the outputs, never a new DerivedData folder elsewhere. Never run two `provable check`s at
+slot or the outputs, never a new DerivedData folder elsewhere. Never run two `provable prove`s at
 once in one checkout.
 
 Tests are hosted in the app (`TEST_HOST` is the built `macmon.app`; the Xcode target and scheme
