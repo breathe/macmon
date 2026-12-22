@@ -8,7 +8,7 @@ enum KeepAwakeCommand {
     private static var finishing = false
     static let usage = """
     usage: macmon keep-awake [--system | --screen | --dark] [--for <time>] [-- command [args...]]
-      --system   keep the Mac awake; the display still sleeps and locks
+      --system   keep the Mac running; the display still sleeps and locks
       --screen   keep the screen on and unlocked (the default)
       --dark     keep it unlocked with the built-in display dark (brightness keys light it)
       --for      stop after a time: 45s, 90m, 2h

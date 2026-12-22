@@ -181,21 +181,25 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   gets a writable copy of the build from provable (`copies`). It quits the installed macmon for
   the measurement (reopening it after), saves a menu-bar screenshot with the recording, and
   rejects a run in which the test copy had a window or popup open.
-- **Keep-awake** (`Kit/plugins/KeepAwake.swift`, menu in `Kit/module/KeepAwakeMenu.swift`): a
-  cup in every popup's header opens three modes, for 1 to 8 hours or until turned off: keep the
-  Mac awake (idle system sleep only), keep the screen on and unlocked (idle display sleep only;
-  a screen saver, if one is set, still starts), and keep unlocked with the screen dark (the
-  built-in display at brightness 0 after 30 s without input: backlight off, windows still drawn,
-  screenshots work; brightness keys light it, turning off restores it, and a crash restores it at
-  the next launch). A cup shows in the menu bar only while a mode is on; optional stop below 20%
-  battery. `macmon keep-awake [--system|--screen|--dark] [--for 2h] [-- command]` holds a mode
+- **Keep-awake** (`Kit/plugins/KeepAwake.swift`, menu in `Kit/module/KeepAwakeMenu.swift`): a cup
+  in every popup's header opens three modes, for 1 to 8 hours or until turned off: keep the screen
+  on and unlocked (idle display sleep only; a screen saver, if one is set, still starts), keep the
+  Mac running while the screen can turn off (idle system sleep only), and keep unlocked with the
+  screen dark (the built-in display at brightness 0 after 30 s without input: backlight off,
+  windows still drawn, screenshots work; brightness keys light it, turning off restores it, and a
+  crash restores it at the next launch). A cup shows in the menu bar only while a mode is on, full
+  when the mode keeps the screen on and empty when the screen can turn off (on 17 Dec 2026 "Keep
+  the Mac awake" was on through a video call on battery and the display still went off three
+  times, which looked like sleep; hence the name, the order and the two cups). Every 10 s the app
+  checks macOS still has its request, and asks again or turns the mode off. Optional stop below
+  20% battery. `macmon keep-awake [--system|--screen|--dark] [--for 2h] [-- command]` holds a mode
   from the command line, like `caffeinate`. Lid close, Sleep, and low-battery and thermal sleep
   still happen; macOS drops the requests when the process exits. Quit turns a mode off; a stop by
   SIGTERM (the deployment replacing the app) keeps it, and a launch within 10 minutes puts it back
   with what was left of its time (Dec 2026), so keep-awake no longer holds up an install: the
   deployment's `macmon-may-stop` holds the Mac awake across the gap (`caffeinate -i`, 5 minutes)
-  and only `macmon keep-awake` and `macmon record` still make it wait. Invariant 9 names it as the one
-  exception, and the confined provable check `invariants` searches the source on every commit:
+  and only `macmon keep-awake` and `macmon record` still make it wait. Invariant 9 names it as the
+  one exception, and the confined provable check `invariants` searches the source on every commit:
   power requests and brightness only in that file, nothing that stops lid-close sleep or changes
   power settings, no SMC writes, processes spawned only to relaunch or run keep-awake's command,
   outbound connections only in the Network module's check.

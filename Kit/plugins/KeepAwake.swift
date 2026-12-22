@@ -25,16 +25,19 @@ import IOKit.ps
 // the Mac awake across the gap (nixos-home's `macmon-may-stop`).
 public final class KeepAwake {
     public enum Mode: String, CaseIterable, Sendable {
-        case off, system, screen, dark
+        case off, screen, system, dark // the menu's order: the one people usually mean first
 
         public var title: String {
             switch self {
             case .off: return "Off"
-            case .system: return "Keep the Mac awake"
+            case .system: return "Keep the Mac running, screen can turn off"
             case .screen: return "Keep the screen on and unlocked"
             case .dark: return "Keep unlocked, screen dark"
             }
         }
+
+        // Whether the display stays on (or unlocked behind a dark panel) rather than sleeping and locking.
+        public var holdsScreen: Bool { self == .screen || self == .dark }
     }
 
     public static let shared = KeepAwake()
@@ -77,9 +80,7 @@ public final class KeepAwake {
         self.mode = mode
         self.until = duration.map { Date().addingTimeInterval($0) }
         if mode != .off {
-            let type = mode == .system ? kIOPMAssertionTypePreventUserIdleSystemSleep : kIOPMAssertionTypePreventUserIdleDisplaySleep
-            if IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                           "macmon: \(mode.title)" as CFString, &self.assertion) != kIOReturnSuccess {
+            if !self.request() {
                 error("keep-awake: macOS refused the \(mode.rawValue) request")
                 self.mode = .off
                 self.until = nil
@@ -103,8 +104,26 @@ public final class KeepAwake {
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
-    // Every 10 s while on: the end time, the battery floor, and dimming after 30 s without input.
+    // Asks macOS for what the mode holds.
+    private func request() -> Bool {
+        let type = self.mode == .system ? kIOPMAssertionTypePreventUserIdleSystemSleep : kIOPMAssertionTypePreventUserIdleDisplaySleep
+        self.assertion = 0
+        return IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "macmon: \(self.mode.title)" as CFString, &self.assertion) == kIOReturnSuccess
+    }
+
+    // What the app shows must be what macOS holds: a request macOS no longer has (powerd restarted,
+    // say) is made again, and a mode that can't be held turns off, which every icon follows.
+    public func confirm() {
+        guard self.mode != .off, IOPMAssertionCopyProperties(self.assertion)?.takeRetainedValue() == nil else { return }
+        error("keep-awake: macOS no longer had the \(self.mode.rawValue) request; asking again")
+        if !self.request() { self.set(.off) }
+    }
+
+    // Every 10 s while on: the request itself, the end time, the battery floor, and dimming after
+    // 30 s without input.
     private func tick() {
+        self.confirm()
         guard self.mode != .off else { return }
         if let until = self.until, Date() >= until { return self.set(.off) }
         if self.stopBelowBattery > 0, let level = Self.batteryLevelOnBattery(), level < self.stopBelowBattery {

@@ -31,6 +31,40 @@ final class KeepAwakeTests: XCTestCase {
         XCTAssertTrue(left.isEmpty, "requests left after off: \(left)")
     }
 
+    // A request macOS dropped behind the app's back is held again, so a lit cup is never a lie.
+    func testAsksAgainForALostRequest() throws {
+        let keepAwake = KeepAwake.shared
+        defer { keepAwake.set(.off) }
+        keepAwake.set(.screen)
+        var byProcess: Unmanaged<CFDictionary>?
+        XCTAssertEqual(IOPMCopyAssertionsByProcess(&byProcess), kIOReturnSuccess)
+        let all = try XCTUnwrap(byProcess?.takeRetainedValue() as? [NSNumber: [[String: Any]]])
+        let own = try XCTUnwrap(all[NSNumber(value: getpid())]?.first { ($0[kIOPMAssertionNameKey] as? String)?.hasPrefix("macmon: ") == true })
+        let id = try XCTUnwrap(own["AssertionId"] as? NSNumber).uint32Value
+        XCTAssertEqual(IOPMAssertionRelease(id), kIOReturnSuccess)
+        let type = kIOPMAssertionTypePreventUserIdleDisplaySleep as String
+        XCTAssertFalse(self.ownRequests().contains(type), "the request is gone")
+
+        keepAwake.confirm()
+        XCTAssertEqual(keepAwake.mode, .screen)
+        XCTAssertTrue(self.ownRequests().contains(type), "held again")
+    }
+
+    // The cup follows the mode, and is full only when the screen stays on.
+    func testCupShowsWhatIsHeld() {
+        let keepAwake = KeepAwake.shared
+        defer { keepAwake.set(.off) }
+        let menu = KeepAwakeMenu.shared
+        keepAwake.set(.system)
+        XCTAssertTrue(menu.isShown)
+        XCTAssertEqual(KeepAwakeMenu.symbol, "cup.and.saucer")
+        keepAwake.set(.screen)
+        XCTAssertTrue(menu.isShown)
+        XCTAssertEqual(KeepAwakeMenu.symbol, "cup.and.saucer.fill")
+        keepAwake.set(.off)
+        XCTAssertFalse(menu.isShown)
+    }
+
     func testEndsOnTime() {
         let keepAwake = KeepAwake.shared
         keepAwake.set(.system, for: 0.5)

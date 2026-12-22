@@ -13,9 +13,15 @@ public final class KeepAwakeMenu: NSObject, NSMenuDelegate {
     override private init() {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(self.changed), name: KeepAwake.changed, object: nil)
+        self.changed() // a mode put back at launch was announced before this observed it
     }
 
-    public static var symbol: String { KeepAwake.shared.mode == .off ? "cup.and.saucer" : "cup.and.saucer.fill" }
+    // Full while the screen stays on, too; empty when off, and when only the Mac is kept running
+    // (the popup's button tells those two apart by color, and the menu bar shows no cup when off).
+    public static var symbol: String { KeepAwake.shared.mode.holdsScreen ? "cup.and.saucer.fill" : "cup.and.saucer" }
+
+    // Whether the menu bar has the cup.
+    public var isShown: Bool { self.statusItem != nil }
 
     public static var status: String {
         let keepAwake = KeepAwake.shared
