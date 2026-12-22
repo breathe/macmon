@@ -206,8 +206,8 @@
       # Signed as provable's own channel is: by a key this Mac's Secure Enclave holds, and
       # co-signed by a post-quantum (ML-DSA-65) one it also holds. Without them the gate
       # admits but doesn't publish. The routes (PROVABLE_AUTHORITIES) say where the keys are.
-      provable.targets.main.channelAuthority = "macmon-channel";
-      provable.targets.main.channelCosigner = "macmon-channel-pq";
+      provable.targets.main.channelAuthority = "this-machine";
+      provable.targets.main.channelCosigner = "this-machine-pq";
       provable.targets.main.channelKeys = import ./Kit/provable/channel-keys.nix;
 
       provable.targets.main.checks.${system} = [
