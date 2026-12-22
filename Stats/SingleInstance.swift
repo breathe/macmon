@@ -18,15 +18,20 @@ enum SingleInstance {
             .filter { $0.processIdentifier != getpid() && !Self.isTestCopy($0.processIdentifier) }
         guard !others.isEmpty else { return }
         // The installed copy wins over one from anywhere else (an old build opened from a folder,
-        // say); otherwise the copy already running stays and this one goes.
+        // say), and the launch agent's over any started outside it: macOS can relaunch the installed
+        // app just before the agent starts it, and if the agent's then left, no agent would run the
+        // one that stays (Dec 22, 2026, once in about 70 restarts after a measurement). Otherwise
+        // the copy already running stays and this one goes.
         let installed = { (app: NSRunningApplication) in
             app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == SMCHelper.place.path
         }
-        if SMCHelper.atPlace, others.allSatisfy({ !installed($0) }) {
+        if SMCHelper.atPlace, LaunchAtLogin.startedByAgent || others.allSatisfy({ !installed($0) }) {
             others.forEach { other in
-                info("another macmon (pid \(other.processIdentifier), \(other.bundleURL?.path ?? "?")) is running; the installed copy takes over")
-                other.terminate()
+                info("another macmon (pid \(other.processIdentifier), \(other.bundleURL?.path ?? "?")) is running; this copy takes over")
+                kill(other.processIdentifier, SIGTERM) // a relaunch, not a quit: it keeps its keep-awake mode for this copy
             }
+            // Gone before this one reads what they left, up to 5 s.
+            for _ in 0..<100 where others.contains(where: { kill($0.processIdentifier, 0) == 0 }) { usleep(50_000) }
             return
         }
         info("another macmon (pid \(others.map { $0.processIdentifier })) is running; this copy (\(Bundle.main.bundlePath)) exits")

@@ -39,7 +39,7 @@
    `macmon health` checks the installed service (one instance from its agent, the helper running
    from the place and answering); `--deep` also checks, once per helper version, that the helper
    does what this build asks of it (a short watch of itself with looks), for a deployment's verify. At most one macmon that isn't a test copy runs per user session,
-   whatever started it (`Stats/SingleInstance.swift`; the installed copy wins); test copies
+   whatever started it (`Stats/SingleInstance.swift`; the installed copy wins, and the agent's over one started outside it); test copies
    (`--ui-testing`, XCTest's host) are exempt, and a check leaves none running
    (`Kit/provable/census.sh`). Test against the live helper with the signed build
    (`Tests/Helper.swift`).
