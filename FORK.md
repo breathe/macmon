@@ -272,6 +272,13 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   what they add is lines, so each process writes a look once for the same path and outcome
   (`"dedupes":["look"]` on the first line), never across processes (each belongs to one step).
   Off unless asked.
+  `macmon health --deep` checks the installed helper itself, since the deployed Release app has
+  no tests (a helper change is admitted with its watch tests skipped against the older helper,
+  until the deployment installs it): a one-second watch of its own process with looks, against
+  what this build's helper writes. It starts a kernel trace, so it runs once per helper version
+  (the version and time it last passed are kept as `health_deepPassed`) and otherwise says when
+  it passed; `--deep-now` runs it regardless; kernel tracing in use means "not now", no failure.
+  For the deployment's verify.
 - **provable module** (`Modules/Provable`, Dec 2026): a menu-bar dot for the level provable gives
   everything it runs on this Mac (green ok, orange attention, red failing; also a text widget, the
   icon or a label) and a popup with, per repository, the newest admitted commit of each target and
