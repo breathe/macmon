@@ -36,9 +36,9 @@ nonisolated public final class PrivilegedHelper: Sendable {
     // (SMC/Helper/watch.swift). nil when the helper didn't answer; .some(nil) once it is watching;
     // .some(why) when it can't. The watch belongs to this process's connection to the helper and
     // ends when it closes, so `onDrop` is told if the connection goes.
-    public func watch(root: Int32, under: [String] = [], output: FileHandle, within seconds: Double = 15) -> String?? {
+    public func watch(root: Int32, under: [String] = [], looks: Bool = false, output: FileHandle, within seconds: Double = 15) -> String?? {
         self.ask(within: seconds) { (helper, reply: @escaping @Sendable (String??) -> Void) in
-            helper.watch(root: root, under: under, output: output) { why in reply(.some(why)) }
+            helper.watch(root: root, under: under, looks: looks, output: output) { why in reply(.some(why)) }
         }
     }
 

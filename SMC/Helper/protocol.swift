@@ -29,8 +29,10 @@ import Foundation
     // `renewWatch`. It always switches kernel tracing off before its last line.
     // `under`: folders (at most 16) whose programs are followed too, however they were started (an
     // app a test opens is launchd's child, not the run's), with the services the system holds those
-    // programs responsible for.
-    func watch(root: Int32, under: [String], output: FileHandle, completion: @escaping @Sendable (String?) -> Void)
+    // programs responsible for. `looks`: also a `look` line for each file asked about and not
+    // opened (stat, access, readlink, getattrlist and their `*at` forms), once per process for the
+    // same path and outcome.
+    func watch(root: Int32, under: [String], looks: Bool, output: FileHandle, completion: @escaping @Sendable (String?) -> Void)
     // Moves this connection's watch's backstop to an hour from now; false when it has none.
     func renewWatch(completion: @escaping @Sendable (Bool) -> Void)
     // Ends this connection's watch; replies once its last line is written (false: no watch).

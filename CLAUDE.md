@@ -30,7 +30,8 @@
    `SMC/Helper/watch.swift`) lasts only while its caller holds it: until the caller stops it, its
    connection closes, or an hour passes without a renewal (the backstop), and its last line says
    which ended it. It follows the root's descendants and, when the caller names folders, programs
-   in them however they were started. It writes only to a file the caller opened and passed. Every other helper call
+   in them however they were started; with `looks` it also writes the files they ask about without
+   opening them, once per process. It writes only to a file the caller opened and passed. Every other helper call
    has a time limit (a helper launchd can't start never replies). Only the installed copy
    (`/Applications/macmon.app`, `SMCHelper.atPlace`) asks macOS about registrations (`SMAppService`:
    the helper, the login item): asking moves macOS's record to the copy that asks, and launchd then

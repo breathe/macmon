@@ -262,7 +262,14 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   is followed (`follows`, `under`). With the run's temporary folder named, an observed unit_tests
   run follows the test host (648 opens) and its one XPC service (53). A program is recognised when
   the helper reads its start (about 10 ms later, more when busy): one that has already ended by
-  then is missed.
+  then is missed. `--looks` (helper 1.12.0) adds a `look` line for each file asked about and not
+  opened (stat, lstat, access, getattrlist, readlink and their `*at` forms), with `ok` and
+  `resolved` as an open has them: provable takes a step's read set from the observer, and a build
+  that is up to date opens none of its sources, it only stats them. Looks cost the kernel trace
+  nothing (the watch already reads every system call and lookup machine-wide, and dropped these);
+  what they add is lines, so each process writes a look once for the same path and outcome
+  (`"dedupes":["look"]` on the first line), never across processes (each belongs to one step).
+  Off unless asked.
 - **provable module** (`Modules/Provable`, Dec 2026): a menu-bar dot for the level provable gives
   everything it runs on this Mac (green ok, orange attention, red failing; also a text widget, the
   icon or a label) and a popup with, per repository, the newest admitted commit of each target and

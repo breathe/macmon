@@ -7,7 +7,11 @@ import Synchronization
 // lines are provable's observer format (`provable prove --observer`; provable's
 // crates/provable_cli/src/observe.rs): `observer` (ready, covers), `fork`, `exec`, `exit`, `open`
 // (mode, `ok: false` for a failed open, `resolved: false` for a path it could not make whole),
-// `lost`, `expiring`, and last `observed` with why it ended.
+// `lost`, `expiring`, and last `observed` with why it ended. With `looks`, also `look`: a file
+// asked about and not opened (stat, lstat, access, getattrlist, readlink and their `*at` forms),
+// with `ok` and `resolved` as an open has them, written once per process for the same path and
+// outcome (`dedupes` on the first line says so): a build that is up to date opens none of its
+// sources, it only asks about them.
 //
 // It lasts as long as the caller holds it: until the caller stops it, its connection closes, or the
 // backstop passes (an hour after it started or was last renewed). However it ends, the kernel's
@@ -23,6 +27,7 @@ final class Watcher: Sendable {
     static let bufferEvents: Int32 = 1_048_576  // 64 MiB of 64-byte events: measured, 16 MiB drops
     static let readInterval: useconds_t = 10_000
     static let covers = ["fork", "exec", "exit", "open", "lost"]
+    static let coversWithLooks = covers + ["look"]
 
     private struct Control {
         var deadline: UInt64            // uptime ns
@@ -45,7 +50,7 @@ final class Watcher: Sendable {
 
     // Starts a watch for `connection`. Returns nil once the first line (ready) is written, or why it
     // can't watch (the first line then says so too, when the output could be written).
-    static func start(root: Int32, under: [String], output: FileHandle, connection: ObjectIdentifier) -> String? {
+    static func start(root: Int32, under: [String], looks: Bool, output: FileHandle, connection: ObjectIdentifier) -> String? {
         let fd = output.fileDescriptor
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return "the output is not a regular file" }
@@ -75,7 +80,7 @@ final class Watcher: Sendable {
         self.current.withLock { $0 = watcher }
         let ready = Ready()
         let thread = Thread {
-            watcher.run(root: root, under: folders, out: out) { why in ready.set(why) }
+            watcher.run(root: root, under: folders, looks: looks, out: out) { why in ready.set(why) }
         }
         thread.qualityOfService = .utility
         thread.start()
@@ -119,7 +124,7 @@ final class Watcher: Sendable {
 
     // MARK: the watch's own thread
 
-    private func run(root: Int32, under: [String], out: Output, ready: (String?) -> Void) {
+    private func run(root: Int32, under: [String], looks: Bool, out: Output, ready: (String?) -> Void) {
         defer {
             Watcher.current.withLock { $0 = nil }
             FileIOTracer.shared.unclaim()
@@ -146,12 +151,12 @@ final class Watcher: Sendable {
             return fail("typefilter: \(String(cString: strerror(err)))")
         }
 
-        var tree = Tree(root: root, under: under)
+        var tree = Tree(root: root, under: under, looks: looks)
         let cpuBefore = KernelTrace.helperCPU()
         if case let err = KernelTrace.control(KERN_KDENABLE, 1).errno, err != 0 { return fail("enable: \(String(cString: strerror(err)))") }
         let from = tree.clock.wallNow()
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        guard out.line(Line.observer(ready: true, version: version, under: under)) else { return ready("the output can't be written") }
+        guard out.line(Line.observer(ready: true, version: version, under: under, looks: looks)) else { return ready("the output can't be written") }
         ready(nil)
 
         var buffer = [KernelTrace.Event](repeating: KernelTrace.Event(timestamp: 0, arg1: 0, arg2: 0, arg3: 0, arg4: 0, thread: 0, debugid: 0, cpuid: 0, unused: 0),
@@ -232,11 +237,13 @@ private final class Output: Sendable {
 }
 
 private enum Line {
-    static func observer(ready: Bool, why: String? = nil, version: String = "", under: [String] = []) -> String {
+    static func observer(ready: Bool, why: String? = nil, version: String = "", under: [String] = [], looks: Bool = false) -> String {
         var line = "{\"kind\":\"observer\",\"name\":\"macmon\",\"version\":\(string(version)),\"ready\":\(ready)"
         if let why { line += ",\"why\":\(string(why))" }
         if ready {
-            line += ",\"covers\":[\(Watcher.covers.map { string($0) }.joined(separator: ","))]"
+            line += ",\"covers\":[\((looks ? Watcher.coversWithLooks : Watcher.covers).map { string($0) }.joined(separator: ","))]"
+            // A look is written once per process for the same path, ok and resolved.
+            if looks { line += ",\"dedupes\":[\"look\"]" }
             // Who is followed: the root's descendants, and with folders, their programs however started.
             line += ",\"follows\":[\"descendants\"\(under.isEmpty ? "" : ",\"programs_under\",\"services_of_those\"")]"
             if !under.isEmpty { line += ",\"under\":[\(under.map { string($0) }.joined(separator: ","))]" }
@@ -290,6 +297,12 @@ private enum Kind {
     static let flagsInArg4: Set<UInt32> = [441, 484]          // guarded_open_np, guarded_open_dprotected_np
     static let opens = flagsInArg2.union(flagsInArg3).union(flagsInArg4)
     static let closes: Set<UInt32> = [6, 399]
+    // Calls that ask about a file without opening it: the path in argument 1 (access, readlink,
+    // stat, lstat, getattrlist, stat64, lstat64, stat64_extended, lstat64_extended), or in argument
+    // 2 after a folder's descriptor (faccessat, fstatat, fstatat64, readlinkat, getattrlistat).
+    static let looksAtPath: Set<UInt32> = [33, 58, 188, 190, 220, 338, 340, 341, 342]
+    static let looksAt: Set<UInt32> = [466, 469, 470, 473, 476]
+    static let looks = looksAtPath.union(looksAt)
     static let chdir: UInt32 = 12, fchdir: UInt32 = 13
     static let posixSpawn: UInt32 = 244
     static let threadChdirs: Set<UInt32> = [348, 349]         // __pthread_chdir, __pthread_fchdir: one thread's own
@@ -347,10 +360,13 @@ private struct Tree {
     }()
 
     private let under: [String]                    // folders whose programs are adopted
+    private let looks: Bool                        // write `look` lines
+    private var looked: [Int32: Set<String>] = [:] // each process's looks written (path, ok, resolved)
     private var apps: Set<Int32> = []              // adopted programs: their services are adopted too
 
-    init(root: Int32, under: [String]) {
+    init(root: Int32, under: [String], looks: Bool) {
         self.under = under.map { Tree.normal($0) }
+        self.looks = looks
         var pids = [pid_t](repeating: 0, count: Int(max(0, proc_listallpids(nil, 0))) + 256)
         let count = Int(max(0, proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))))
         var children: [Int32: [Int32]] = [:]
@@ -388,7 +404,8 @@ private struct Tree {
                 self.kernelEventsOfTree += 1
                 if Kind.threadChdirs.contains(number) { self.cwd[pid]?.sure = false }
                 if number == Kind.posixSpawn { self.spawning.insert(e.thread) }
-                if Kind.opens.contains(number) || Kind.closes.contains(number) || number == Kind.chdir || number == Kind.fchdir {
+                if Kind.opens.contains(number) || Kind.closes.contains(number) || number == Kind.chdir || number == Kind.fchdir
+                    || (self.looks && Kind.looks.contains(number)) {
                     self.opens[e.thread] = Open(number: number, a1: e.arg1, a2: e.arg2, a3: e.arg3, a4: e.arg4)
                 }
             } else if end {
@@ -408,6 +425,8 @@ private struct Tree {
                     }
                 } else if number == Kind.fchdir {
                     if e.arg1 == 0 { self.cwd[pid] = self.descriptorPath(pid: pid, fd: call.a1).map { ($0, true) } }
+                } else if Kind.looks.contains(number) {
+                    self.lookedAt(call, pid: pid, errno: e.arg1, at: e.timestamp)
                 } else {
                     self.opened(call, pid: pid, errno: e.arg1, fd: e.arg2, at: e.timestamp)
                 }
@@ -448,6 +467,7 @@ private struct Tree {
                 self.adopt(pid, why: why, at: e.timestamp)
             }
             if let path = Tree.workingDirectory(pid) { self.cwd[pid] = (path, true) }
+            self.looked[pid] = nil // another program: its looks are its own
             var line = "{\"kind\":\"exec\",\"at_ms\":\(self.clock.wall(e.timestamp)),\"pid\":\(pid)"
             if let program { line += ",\"path\":\(Line.string(program))" }
             self.emit(line + "}")
@@ -504,6 +524,7 @@ private struct Tree {
             self.parents[pid] = nil
             self.fds[pid] = nil
             self.cwd[pid] = nil
+            self.looked[pid] = nil
             self.apps.remove(pid)
             self.emit("{\"kind\":\"exit\",\"at_ms\":\(self.clock.wall(at)),\"pid\":\(pid)}")
         }
@@ -535,6 +556,20 @@ private struct Tree {
         self.emit(line + "}")
     }
 
+    // A file asked about and not opened: written the first time this process asks about it with
+    // this outcome (provable takes a read set, so a repeat adds nothing; per process, since a
+    // process belongs to one step of a run).
+    private mutating func lookedAt(_ call: Open, pid: Int32, errno: UInt64, at: UInt64) {
+        let ok = errno == 0
+        let (path, resolved) = self.resolve(call, pid: pid, ok: ok, errno: errno)
+        guard !path.isEmpty else { return }
+        guard self.looked[pid, default: []].insert("\(ok ? 1 : 0)\(resolved ? 1 : 0)\(path)").inserted else { return }
+        var line = "{\"kind\":\"look\",\"at_ms\":\(self.clock.wall(at)),\"pid\":\(pid),\"path\":\(Line.string(path))"
+        if !ok { line += ",\"ok\":false" }
+        if !resolved { line += ",\"resolved\":false" }
+        self.emit(line + "}")
+    }
+
     // The path the kernel looked up for the open, made absolute. The kernel reports one lookup: the
     // path as the call passed it or, when the path went through a symbolic link, only what it went
     // on with after the last link (the link's target and the rest of the path), without saying
@@ -547,7 +582,8 @@ private struct Tree {
         guard let text = String(validating: bytes, as: UTF8.self) else { return (String(decoding: bytes, as: UTF8.self), false) }
         if text.hasPrefix("/") { return (Tree.normal(text), true) }
         if text.hasPrefix("private/") { return ("/" + text, true) }
-        let relativeToDescriptor = Kind.flagsInArg3.contains(call.number) && call.number != 479 && call.a1 != Kind.atCurrentDirectory
+        let atDescriptor = (Kind.flagsInArg3.contains(call.number) && call.number != 479) || Kind.looksAt.contains(call.number)
+        let relativeToDescriptor = atDescriptor && call.a1 != Kind.atCurrentDirectory
         let folder: (path: String, sure: Bool)?
         if relativeToDescriptor {
             folder = self.descriptorPath(pid: pid, fd: call.a1).map { ($0, true) }

@@ -18,8 +18,10 @@ enum TraceCommand {
         }
         // --under DIR, any number: folders whose programs are followed however they were started.
         let under = arguments.indices.filter { arguments[$0] == "--under" && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
+        // --looks: also a `look` line for each file asked about and not opened (stat, access, ...).
+        let looks = arguments.contains("--looks")
         guard let root = value("--root").flatMap(Int32.init), let out = value("--out") else {
-            FileHandle.standardError.write(Data("usage: macmon trace --root PID --out FILE [--under DIR ...]\n".utf8))
+            FileHandle.standardError.write(Data("usage: macmon trace --root PID --out FILE [--under DIR ...] [--looks]\n".utf8))
             return 64
         }
         let fd = open(out, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0o644)
@@ -32,7 +34,7 @@ enum TraceCommand {
         let helper = PrivilegedHelper.shared
         helper.onDrop { lease.end(died: true) }
 
-        switch helper.watch(root: root, under: under, output: FileHandle(fileDescriptor: fd, closeOnDealloc: false)) {
+        switch helper.watch(root: root, under: under, looks: looks, output: FileHandle(fileDescriptor: fd, closeOnDealloc: false)) {
         case .none:
             lease.write("{\"kind\":\"observer\",\"name\":\"macmon\",\"ready\":false,\"why\":\"the privileged helper did not answer\"}")
             return 1

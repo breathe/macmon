@@ -169,11 +169,11 @@ extension Helper {
         }
     }
 
-    func watch(root: Int32, under: [String], output: FileHandle, completion: @escaping @Sendable (String?) -> Void) {
+    func watch(root: Int32, under: [String], looks: Bool, output: FileHandle, completion: @escaping @Sendable (String?) -> Void) {
         guard let connection = NSXPCConnection.current() else { return completion("no connection") }
         let id = ObjectIdentifier(connection)
         DispatchQueue.global(qos: .utility).async {
-            completion(Watcher.start(root: root, under: under, output: output, connection: id))
+            completion(Watcher.start(root: root, under: under, looks: looks, output: output, connection: id))
         }
     }
 

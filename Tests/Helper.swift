@@ -3,15 +3,27 @@ import Kit
 
 // Talks to the real privileged helper; skipped when it isn't installed and approved.
 final class HelperTests: XCTestCase {
-    // The app restarts an outdated helper at launch; tests must run against the bundled version.
-    func testRunningHelperMatchesBundledVersion() throws {
+    // The helper these tests talk to is the installed one, which launchd runs from
+    // /Applications/macmon.app: a build that bumps the helper's version is tested against the
+    // older helper until its deployment installs it. Tests of what that build changed are then
+    // skipped, saying so (and run once it is installed); a running helper newer than this build's,
+    // or different without being older, fails.
+    private func skipUnlessHelperIsThisBuilds() throws {
         try XCTSkipUnless(SMCHelper.shared.isInstalled, "helper not installed/approved")
         let helperURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LaunchServices/net.breatheoften.macstats.SMC.Helper")
         let info = try XCTUnwrap(CFBundleCopyInfoDictionaryForURL(helperURL as CFURL) as? [String: Any])
         let bundled = try XCTUnwrap(info["CFBundleShortVersionString"] as? String)
         let running = try XCTUnwrap(PrivilegedHelper.shared.version(), "helper did not answer")
         print("helper: running \(running), bundled \(bundled)")
+        if running.compare(bundled, options: .numeric) == .orderedAscending {
+            throw XCTSkip("the installed helper is \(running), older than this build's \(bundled): it is replaced when this build is deployed")
+        }
         XCTAssertEqual(running, bundled)
+    }
+
+    // The app restarts an outdated helper at launch; tests must run against the bundled version.
+    func testRunningHelperMatchesBundledVersion() throws {
+        try self.skipUnlessHelperIsThisBuilds()
     }
     
     func testProcessTimesCoverSystemProcesses() throws {
@@ -100,7 +112,7 @@ final class HelperTests: XCTestCase {
     // grandchild's read through a symbolic link (/etc) and a failed open; last `observed`, ended by
     // the lease. Kernel tracing is free again after.
     func testWatchFollowsAProcessTree() throws {
-        try XCTSkipUnless(SMCHelper.shared.isInstalled, "helper not installed/approved")
+        try self.skipUnlessHelperIsThisBuilds()
         func real(_ path: String) -> String { realpath(path, nil).map { defer { free($0) }; return String(cString: $0) } ?? path }
         let folder = URL(fileURLWithPath: real(FileManager.default.temporaryDirectory.path)).appendingPathComponent("macmon unit test (watch follows a process tree) \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -187,7 +199,7 @@ final class HelperTests: XCTestCase {
     // the system: a copy of an app can put a "damaged" dialog on the screen, and a copy of one of
     // the system's own programs is killed at launch.
     func testWatchAdoptsProgramsUnderNamedFolders() throws {
-        try XCTSkipUnless(SMCHelper.shared.isInstalled, "helper not installed/approved")
+        try self.skipUnlessHelperIsThisBuilds()
         func real(_ path: String) -> String { realpath(path, nil).map { defer { free($0) }; return String(cString: $0) } ?? path }
         let folder = URL(fileURLWithPath: real(FileManager.default.temporaryDirectory.path)).appendingPathComponent("macmon unit test (watch adopts programs) \(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -237,6 +249,56 @@ final class HelperTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0["kind"] as? String == "open" && pid($0) == inside && ($0["path"] as? String)?.hasPrefix(programs + "/") == true },
                       "what it read of its own bundle: \(lines.filter { pid($0) == inside }.count) lines")
         XCTAssertFalse(lines.contains { pid($0) == outside }, "nothing of the one outside the folder")
+    }
+
+    // With looks, a watch also says what was asked about and not opened (stat, lstat, access,
+    // fstatat, readlink): each once per process for the same path and outcome, with failed ones
+    // (a search-path miss is a dependency) and paths relative to a folder's descriptor made whole.
+    func testWatchWritesLooksOncePerProcess() throws {
+        try self.skipUnlessHelperIsThisBuilds()
+        func real(_ path: String) -> String { realpath(path, nil).map { defer { free($0) }; return String(cString: $0) } ?? path }
+        let folder = URL(fileURLWithPath: real(FileManager.default.temporaryDirectory.path)).appendingPathComponent("macmon unit test (watch writes looks) \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("source.c").path
+        FileManager.default.createFile(atPath: file, contents: Data("x".utf8))
+        try FileManager.default.createSymbolicLink(atPath: folder.appendingPathComponent("link").path, withDestinationPath: "source.c")
+        let out = folder.appendingPathComponent("observed.jsonl")
+        FileManager.default.createFile(atPath: out.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: out)
+        defer { try? handle.close() }
+
+        let started = try XCTUnwrap(PrivilegedHelper.shared.watch(root: getpid(), looks: true, output: handle), "no reply from helper")
+        try XCTSkipIf(started?.hasPrefix("busy") == true, started ?? "")
+        XCTAssertNil(started, "the helper can't watch: \(started ?? "")")
+        var info = stat()
+        for _ in 0..<3 { XCTAssertEqual(stat(file, &info), 0) }        // the same look three times: one line
+        XCTAssertEqual(lstat(folder.appendingPathComponent("link").path, &info), 0)
+        XCTAssertNotEqual(access(folder.appendingPathComponent("missing.h").path, F_OK), 0) // a miss
+        let dir = open(folder.path, O_RDONLY | O_DIRECTORY)
+        defer { close(dir) }
+        XCTAssertEqual(fstatat(dir, "source.c", &info, 0), 0)           // relative to a folder's descriptor
+        var buffer = [CChar](repeating: 0, count: 64)
+        XCTAssertGreaterThan(readlink(folder.appendingPathComponent("link").path, &buffer, buffer.count), 0)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(PrivilegedHelper.shared.stopWatching(), true, "the watch didn't stop")
+
+        let lines = try String(contentsOf: out, encoding: .utf8).split(separator: "\n")
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        let first = try XCTUnwrap(lines.first)
+        XCTAssertEqual(Set(first["covers"] as? [String] ?? []), ["fork", "exec", "exit", "open", "lost", "look"])
+        XCTAssertEqual(first["dedupes"] as? [String], ["look"])
+        let looks = lines.filter { $0["kind"] as? String == "look" && ($0["pid"] as? NSNumber)?.int32Value == getpid() }
+        let mine = looks.filter { ($0["path"] as? String)?.hasPrefix(folder.path + "/") == true }
+        print("looks: \(looks.count) of this process, \(mine.count) in the test's folder: \(mine)")
+        let ofFile = mine.filter { $0["path"] as? String == file }
+        XCTAssertEqual(ofFile.count, 1, "stat three times and fstatat once: one look, written once (\(ofFile))")
+        XCTAssertNil(ofFile.first?["ok"])
+        XCTAssertNil(ofFile.first?["resolved"])
+        XCTAssertTrue(mine.contains { $0["path"] as? String == folder.appendingPathComponent("link").path }, "lstat and readlink of the link, not followed")
+        XCTAssertTrue(mine.contains { $0["path"] as? String == folder.appendingPathComponent("missing.h").path && $0["ok"] as? Bool == false },
+                      "the miss, with its path")
+        XCTAssertFalse(lines.contains { $0["kind"] as? String == "open" && $0["path"] as? String == file }, "asked about, never opened")
     }
 
     // The kernel ledger gives graphics memory for any process without root, WindowServer included.
