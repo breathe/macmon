@@ -47,11 +47,16 @@ final class NetReaderTests: XCTestCase {
 
         let got = expectation(description: "replies")
         var values: [Network_Connectivity] = []
+        // A reader first hands over the value it saved last (this host shares the installed app's
+        // database), before it has pinged anything: that one isn't a reply, so it is skipped.
+        var restored = 0
         let reader = ConnectivityReader(.network) { value in
             guard let value else { return }
+            if restored > 0 { restored -= 1; return }
             values.append(value)
             if values.count == 3 { got.fulfill() }
         }
+        if reader.value != nil { restored = 1 }
         reader.initStoreValues(title: "Network")
         reader.unlock()
         reader.start()
