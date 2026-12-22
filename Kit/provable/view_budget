@@ -3,3 +3,72 @@
 # (popup_CPU, settings_Network, ...), the measure one of million_instructions_per_second,
 # cpu_percent, wakeups_per_second. Each limit is about 10% over the highest of at least 3 normal
 # readings (as Kit/provable/budget). A view with no line is measured and reported, not judged.
+# Measured Dec 22, 2026, three readings each, the installed macmon stopped (`borrows`). These hold
+# each view to what it cost that day; they don't say the cost is fine: CPU, Sensors and GPU are the
+# dear ones, and each should come down as its view gets cheaper.
+popup_Battery million_instructions_per_second 91
+popup_Battery cpu_percent 2.8
+popup_Battery wakeups_per_second 10
+popup_Bluetooth million_instructions_per_second 65
+popup_Bluetooth cpu_percent 2.3
+popup_Bluetooth wakeups_per_second 6
+popup_CPU million_instructions_per_second 403
+popup_CPU cpu_percent 13.9
+popup_CPU wakeups_per_second 21
+popup_Clock million_instructions_per_second 60
+popup_Clock cpu_percent 2.3
+popup_Clock wakeups_per_second 11
+popup_Combined million_instructions_per_second 90
+popup_Combined cpu_percent 2.9
+popup_Combined wakeups_per_second 9
+popup_Disk million_instructions_per_second 116
+popup_Disk cpu_percent 3.3
+popup_Disk wakeups_per_second 13
+popup_GPU million_instructions_per_second 210
+popup_GPU cpu_percent 6.4
+popup_GPU wakeups_per_second 13
+popup_Network million_instructions_per_second 129
+popup_Network cpu_percent 4
+popup_Network wakeups_per_second 13
+popup_Provable million_instructions_per_second 51
+popup_Provable cpu_percent 1.7
+popup_Provable wakeups_per_second 5
+popup_RAM million_instructions_per_second 201
+popup_RAM cpu_percent 5.9
+popup_RAM wakeups_per_second 13
+popup_Sensors million_instructions_per_second 403
+popup_Sensors cpu_percent 6.1
+popup_Sensors wakeups_per_second 7
+settings_Battery million_instructions_per_second 52
+settings_Battery cpu_percent 1.3
+settings_Battery wakeups_per_second 4
+settings_Bluetooth million_instructions_per_second 64
+settings_Bluetooth cpu_percent 1.9
+settings_Bluetooth wakeups_per_second 6
+settings_CPU million_instructions_per_second 426
+settings_CPU cpu_percent 11.4
+settings_CPU wakeups_per_second 21
+settings_Clock million_instructions_per_second 48
+settings_Clock cpu_percent 1.6
+settings_Clock wakeups_per_second 6
+settings_Dashboard million_instructions_per_second 36
+settings_Dashboard cpu_percent 1.1
+settings_Dashboard wakeups_per_second 4
+settings_Disk million_instructions_per_second 169
+settings_Disk cpu_percent 3.4
+settings_Disk wakeups_per_second 13
+settings_GPU million_instructions_per_second 346
+settings_GPU cpu_percent 6.1
+settings_GPU wakeups_per_second 13
+settings_Network million_instructions_per_second 173
+settings_Network cpu_percent 3.5
+settings_Network wakeups_per_second 12
+settings_Provable million_instructions_per_second 36
+settings_Provable cpu_percent 1.1
+settings_Provable wakeups_per_second 4
+settings_RAM million_instructions_per_second 260
+settings_RAM cpu_percent 5.2
+settings_RAM wakeups_per_second 11
+settings_Sensors million_instructions_per_second 98
+settings_Sensors cpu_percent 2.5
+settings_Sensors wakeups_per_second 4

@@ -20,10 +20,9 @@ budget_cpu=$(awk '$1 == "cpu_percent" {print $2}' Kit/provable/budget)
 budget_wakeups=$(awk '$1 == "wakeups_per_second" {print $2}' Kit/provable/budget)
 budget_instructions=$(awk '$1 == "million_instructions_per_second" {print $2}' Kit/provable/budget)
 
-# The installed macmon stays as it is: the check borrows it running (`borrows`, flake.nix), so
-# provable asks its health before and after and no deployment swaps it during the measurement.
-# The reading is per process, and a click on either copy's items fails the check below ("not at
-# rest") when it opens the test copy's window.
+# The installed macmon is stopped meanwhile: the check borrows it (`borrows`, flake.nix), so
+# provable stops it first, starts it again however this ends, and lets no deployment in between.
+# A click on the test copy's items fails the check below ("not at rest") when it opens its window.
 pid= awake=
 not_now=75
 # One line for provable to keep with the step whatever its outcome (`summary = "SUMMARY"`,
@@ -79,6 +78,7 @@ awake=$!
 # ProcessType Background, whose throttling (slow cores, coarser timers) reads as half again the
 # CPU and wakeups of the same build at the same moment (1.5-1.7% and 11-12/s against 0.6-0.8% and
 # 6-7/s, Dec 9 2026). The installed macmon runs from its own agent as an interactive process.
+alone "before the measurement" || exit 1
 /usr/bin/open -n -g "$RELEASE/macmon.app" --args --ui-testing --no-preview
 for _ in $(seq 50); do
     pid=$(/usr/bin/pgrep -n -f "^$app --ui-testing" || true)
@@ -98,13 +98,14 @@ if (( idle < settle + seconds )); then
     say "not now: someone used the Mac during the measurement (input ${idle} s ago)"
     exit "$not_now"
 fi
-# The test copy goes, and with it nothing else may stay: one macmon, no test copy (census.sh).
+alone "during the measurement" || exit 1
+# The test copy goes, and leaves nothing behind (census.sh).
 measured=$pid
 stop_copy
 census || exit 1
 
-# The verdict, from the recording (macmon's own process; the helper is shared with any installed
-# macmon, so it is recorded but not budgeted).
+# The verdict, from the recording (macmon's own process; the helper is recorded too, but not
+# budgeted).
 /usr/bin/python3 - "$OUT/recording.json" "$measured" "$budget_cpu" "$budget_wakeups" "$budget_instructions" "$not_now" "$summary" <<'EOF'
 import json, sys
 recording, pid = json.load(open(sys.argv[1])), int(sys.argv[2])

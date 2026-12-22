@@ -158,9 +158,10 @@
           # One line kept with every outcome (the reading, or why there is none), shown by
           # `provable status` and macmon's provable module.
           summary = "SUMMARY";
-          # The installed macmon is left running beside the test copy, and no deployment swaps it
-          # meanwhile; it was quit and reopened here before, outside its agent.
-          borrows = { macmon = "running"; };
+          # The installed macmon is stopped while the test copy is measured (it shares the menu bar
+          # and the helper), under the lock deployments take; provable then starts whatever is
+          # installed, through its agent, and asks its health, however the command ended.
+          borrows = { macmon = "stopped"; };
         };
 
         # The views view_cost measures, one file each (Kit/provable/views.sh).
@@ -192,7 +193,7 @@
           notNow = 75;
           on = { named = true; };
           summary = "SUMMARY";
-          borrows = { macmon = "running"; };
+          borrows = { macmon = "stopped"; }; # as idle_cost
         };
       };
 

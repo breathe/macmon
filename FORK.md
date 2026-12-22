@@ -299,23 +299,30 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
 - **One macmon per session** (Dec 2026): three times on Dec 10 a second `/Applications` copy ran
   beside the agent's, each started at the moment MenuBarAgent logged "Asked to bootstrap a new
   process with identity app<application.net.breatheoften.macstats…>": a test copy of the exact
-  installed build (idle_cost's, a measurement's) had just quit, and macOS relaunched "the app" from
-  /Applications to rehost its status items. At launch, a copy that isn't a test copy now exits when
-  another non-test copy runs, unless it is the installed one and the other isn't (then the other is
-  asked to quit). Test copies (`--ui-testing`, or hosting XCTest) are told apart by their arguments
-  and environment (KERN_PROCARGS2). idle_cost and view_cost end with a census (`census.sh`): more
-  than one non-test copy, or a test copy left, fails the step with each pid, start and arguments;
-  `macmon health` names them the same way. Health counts only copies that aren't test copies, and
-  lists test copies apart (`test_copies` in `--json`): a deployment's health check, run while
+  installed build (idle_cost's, a measurement's) had just quit, and macOS relaunched "the app"
+  from /Applications to rehost its status items. At launch, a copy that isn't a test copy now
+  exits when another non-test copy runs, unless it is the installed one and the other isn't, or
+  the agent started it (then the other is stopped with SIGTERM, which keeps its keep-awake mode):
+  on Dec 22 such a relaunch came just before the agent's start, and the agent's copy left. Test
+  copies (`--ui-testing`, or hosting XCTest) are told apart by their arguments and environment
+  (KERN_PROCARGS2). idle_cost and view_cost end with a census (`census.sh`): more than one
+  non-test copy, or a test copy left, fails the step with each pid, start and arguments; `macmon
+  health` names them the same way. Health counts only copies that aren't test copies, and lists
+  test copies apart (`test_copies` in `--json`): a deployment's health check, run while
   idle_cost's or view_cost's test copy is up, would otherwise fail and roll the build back.
 - **`view_cost`: what an open detail view costs** (Dec 2026, provable family check, run only when
   named: `provable prove view_cost`, or one view as `view_cost.popup_CPU`): one step per view that
   `views` lists (each module's popup, pinned open by the test-only `--open-popup <Module>` flag;
   each module's settings page with its preview; the Dashboard page; the combined popup), measured
-  as idle_cost measures the app at rest, with the same "not now" rules. Budgets are in
-  `Kit/provable/view_budget`, one line per view and measure, set after at least 3 readings; a view
-  with no line is only reported. First reading, Dec 11, 2026: the CPU popup open, 460 M
-  instructions/s, 12.4% CPU, 24.8 wakeups/s, 261 MB.
+  as idle_cost measures the app at rest, with the same "not now" rules. Both borrow the installed
+  macmon stopped (`borrows`, Dec 22, 2026: the user's decision; it ran beside the test copy
+  before): provable starts it again after each reading, and a reading during which another macmon
+  ran fails. Budgets are in `Kit/provable/view_budget`, one line per view and measure, set after
+  at least 3 readings; a view with no line is only reported. First reading, Dec 11, 2026: the CPU
+  popup open, 460 M instructions/s, 12.4% CPU, 24.8 wakeups/s, 261 MB. Budgets set Dec 22, 2026
+  from three rounds: dearest are the CPU popup (366 M/s, 12.6%) and settings page (386), the
+  Sensors popup (366) and the GPU settings page (314); at rest the app reads 29-33 M/s and
+  1.1-1.2% alone, against 41-53 in earlier readings beside the installed copy.
 - **`idle_cost` measures only while nobody is at the Mac** (Dec 2026): the display on, the screen
   unlocked, no keyboard or mouse input for a minute and none during the recording; otherwise it
   exits 75 ("not now", provable's `notNow`), which is no failure. With someone at the Mac the

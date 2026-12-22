@@ -68,6 +68,7 @@ done
 # on `due`'s background task policy).
 /usr/bin/caffeinate -d -t $((settle + seconds + 60)) &
 awake=$!
+alone "before the measurement" || exit 1
 # shellcheck disable=SC2086 # ARGS is a list of arguments
 /usr/bin/open -n -g "$RELEASE/macmon.app" --args --ui-testing --keep-preferences $ARGS
 for _ in $(seq 50); do
@@ -84,7 +85,8 @@ if (( idle < settle + seconds )); then
     say "not now: someone used the Mac during the measurement (input ${idle} s ago)"
     exit "$not_now"
 fi
-# The test copy goes, and with it nothing else may stay: one macmon, no test copy (census.sh).
+alone "during the measurement" || exit 1
+# The test copy goes, and leaves nothing behind (census.sh).
 measured=$pid
 stop_copy
 census || exit 1
