@@ -248,7 +248,9 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   at a path that was never looked at. Working
   directories are followed from the trace (inherited at fork, `chdir`, re-read at exec, uncertain
   after a `posix_spawn` that may set one); and the kernel's "exit" also fires right after every
-  exec, so an exit counts only if the process is gone or a zombie 2 ms later. Observed
+  exec, so an exit counts only if the process is gone or a zombie 50 ms later (2 ms until helper
+  1.12.1: on a busy machine a short-lived process was now and then ended before its last opens,
+  read late from another CPU, and they were dropped). Observed
   `provable prove` of build and unit_tests: no events lost, never behind, about 1.2 M kernel
   events/s machine-wide and 10–18% of a core in the helper while a run is observed (nothing when
   none is); about a sixth of opens unresolved (8,022 of 48,077), two thirds of them remainders

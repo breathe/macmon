@@ -179,7 +179,7 @@ final class HelperTests: XCTestCase {
         XCTAssertTrue(opens.contains { grandchildren.contains(pid($0)) && $0["path"] as? String == "/usr/bin/nonexist" && $0["ok"] as? Bool == false },
                       "a failed open after cd: \(opens.filter { ($0["path"] as? String ?? "").contains("nonexist") })")
         let throughLink = opens.filter { ($0["path"] as? String ?? "").hasSuffix("real/file") || ($0["path"] as? String ?? "").hasSuffix("real/gone") }
-        XCTAssertEqual(throughLink.count, 2, "two opens through the link")
+        XCTAssertEqual(throughLink.count, 2, "two opens through the link: \(throughLink); the grandchildren's lines: \(lines.filter { grandchildren.contains(pid($0)) || ($0["path"] as? String ?? "").contains("deep") })")
         for open in throughLink {
             let path = open["path"] as? String ?? ""
             let whole = folder.appendingPathComponent("deep/" + (path.hasSuffix("file") ? "real/file" : "real/gone")).path

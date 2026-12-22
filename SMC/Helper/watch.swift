@@ -353,10 +353,14 @@ private struct Tree {
     private var cwd: [Int32: (path: String, sure: Bool)] = [:]
     // Members' threads inside posix_spawn.
     private var spawning: Set<UInt64> = []
-    private static let twoMilliseconds: UInt64 = {
+    // How long after a possible exit (in the trace) it is decided. The trace is read as the CPUs
+    // commit it: on a busy machine a process's last events, from another CPU, can arrive in a later
+    // read than events a few milliseconds newer. At 2 ms a short-lived process (a `cat` that runs for a millisecond
+    // after its exec) was now and then ended before its opens were read, and they were dropped.
+    private static let settleDelay: UInt64 = {
         var timebase = mach_timebase_info_data_t()
         mach_timebase_info(&timebase)
-        return UInt64(2e6 * Double(timebase.denom) / Double(timebase.numer))
+        return UInt64(50e6 * Double(timebase.denom) / Double(timebase.numer))
     }()
 
     private let under: [String]                    // folders whose programs are adopted
@@ -475,7 +479,7 @@ private struct Tree {
             // The kernel reports this when a process ends, but also right after every exec (which
             // replaces the process's kernel structure, same pid) and at other moments of a forked
             // child, looking the same. So it only says the process may have ended: settle() looks
-            // 2 ms later.
+            // 50 ms later.
             guard let pid = self.threadPID[e.thread] else { return }
             if self.members.contains(pid) { self.exits[pid] = e.timestamp } else { self.processes.remove(pid) }
         case Kind.traceInfo where id == Kind.lost:
@@ -511,10 +515,10 @@ private struct Tree {
         self.emit("{\"kind\":\"fork\",\"at_ms\":\(self.clock.wall(at)),\"pid\":\(pid),\"ppid\":\(parent),\"adopted\":\(Line.string(why))}")
     }
 
-    // Decides the possible exits 2 ms (in the trace) old, or all of them at the end: a process that
+    // Decides the possible exits 50 ms (in the trace) old, or all of them at the end: a process that
     // is gone or a zombie has ended, at its last report; one still running had not.
     mutating func settle(all: Bool = false) {
-        for (pid, at) in self.exits where all || self.latest &- at >= Tree.twoMilliseconds {
+        for (pid, at) in self.exits where all || self.latest &- at >= Tree.settleDelay {
             self.exits[pid] = nil
             var info = proc_bsdinfo()
             let size = Int32(MemoryLayout<proc_bsdinfo>.size)
