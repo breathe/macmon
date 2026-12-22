@@ -11,7 +11,9 @@ final class ProvablePopupModel {
     // Changes in these change the popup's height.
     var layoutSignature: [AnyHashable] {
         guard let status else { return [] }
-        return [status.level, status.reasons ?? [], status.machine?.held?.count ?? 0, status.machine?.waiting?.count ?? 0] +
+        return [status.level, status.machine?.held?.count ?? 0, status.machine?.waiting?.count ?? 0,
+                (status.machine?.root_pending ?? []).map { "\($0.id)|\($0.command)|\($0.expires ?? "")" },
+                status.listedReasons, status.noticeLogs.map { $0.text }] +
             (status.repositories ?? []).map { repository -> AnyHashable in
                 [repository.folder, repository.unread ?? "",
                  ProvablePopupView.shown(repository).map { "\($0.check)|\($0.level ?? "")|\($0.summary ?? "")|\($0.why ?? "")" },
@@ -49,6 +51,13 @@ struct ProvablePopupView: View {
         PopupContainer {
             if let status = self.model.status {
                 Header(status: status)
+                if let pending = status.machine?.root_pending, !pending.isEmpty {
+                    PopupSection(localizedString("Waiting for your approval")) {
+                        ForEach(pending, id: \.id) { request in
+                            RootRequestRow(request: request)
+                        }
+                    }
+                }
                 ForEach(status.repositories ?? [], id: \.folder) { repository in
                     RepositorySection(repository: repository, at: ProvableStatus.date(status.at))
                 }
@@ -62,6 +71,15 @@ struct ProvablePopupView: View {
                         }
                         ForEach(Array((machine.waiting ?? []).enumerated()), id: \.offset) { _, waiter in
                             Line(text: localizedString("Waiting for the machine to itself:") + " " + waiter)
+                        }
+                    }
+                }
+                // Worth knowing, wanting nobody: never a colour or a badge.
+                let notices = status.noticeLogs
+                if !notices.isEmpty {
+                    PopupSection(localizedString("Notices")) {
+                        ForEach(Array(notices.enumerated()), id: \.offset) { _, notice in
+                            NoticeRow(text: notice.text, log: notice.log)
                         }
                     }
                 }
@@ -92,7 +110,7 @@ private struct Header: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
-            ForEach(Array((self.status.reasons ?? []).enumerated()), id: \.offset) { _, reason in
+            ForEach(Array(self.status.listedReasons.enumerated()), id: \.offset) { _, reason in
                 Line(text: reason)
             }
         }
@@ -192,6 +210,69 @@ struct TargetRow: View {
     static func short(_ why: String) -> String {
         guard why.hasPrefix("provable:"), let range = why.range(of: ": ", options: .backwards) else { return why }
         return String(why[range.upperBound...])
+    }
+}
+
+// A request for root on another machine that waits for this one: what it runs, who asked, until
+// when, and the command that approves it, copied on a click (it is run in a terminal, by the person).
+private struct RootRequestRow: View {
+    let request: ProvableStatus.RootPending
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Dot(level: "attention")
+                Text(self.request.host + ": " + self.request.command).font(.system(size: 11, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                CopyLink(label: localizedString("Copy approve command"), value: self.request.approve)
+            }
+            Line(text: self.details).padding(.leading, 14)
+        }
+    }
+
+    private var details: String {
+        var parts: [String] = []
+        if let who = self.request.asked_by { parts.append(localizedString("asked by") + " " + who) }
+        if let expires = ProvableStatus.date(self.request.expires) {
+            parts.append(localizedString("until") + " " + Format.time(expires))
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// A notice: its line, and a click that copies the path of the log that holds it all.
+private struct NoticeRow: View {
+    let text: String
+    let log: String?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Line(text: self.text)
+            if let log = self.log {
+                Spacer(minLength: 4)
+                CopyLink(label: localizedString("Copy log path"), value: log)
+            }
+        }
+    }
+}
+
+// A link-styled word that copies a value to the clipboard when clicked (only then).
+private struct CopyLink: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        Text(localizedString("Copy"))
+            .font(.system(size: 10))
+            .foregroundStyle(.link)
+            .help(self.label + ": " + self.value)
+            .accessibilityLabel(self.label)
+            .onTapGesture {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(self.value, forType: .string)
+            }
     }
 }
 

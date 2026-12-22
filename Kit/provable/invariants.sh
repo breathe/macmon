@@ -36,9 +36,10 @@ rule "power requests and brightness only in Kit/plugins/KeepAwake.swift" \
 rule "nothing stops sleep on lid close or Sleep, or changes power settings" \
     "$(matches 'PreventSystemSleep|IOPMSetPMPreferences|IOPMSetSystemPowerSetting|IOPMSleepSystem|IOPMSchedulePowerEvent|disablesleep|pmset')"
 # Copying new screenshots (Kit/plugins/ScreenshotClipboard.swift) is the other exception: it alone
-# writes the clipboard on its own; elsewhere only a user's click copies (the Clock popup's dates).
+# writes the clipboard on its own; elsewhere only a user's click copies (the Clock popup's dates,
+# the Provable popup's approve commands and log paths).
 rule "the clipboard is written only by Kit/plugins/ScreenshotClipboard.swift or a click" \
-    "$(matches 'NSPasteboard' Kit/plugins/ScreenshotClipboard.swift Modules/Clock/popup.swift)"
+    "$(matches 'NSPasteboard' Kit/plugins/ScreenshotClipboard.swift Modules/Clock/popup.swift Modules/Provable/popup.swift)"
 # Registrations (the helper daemon, the login item) are asked about only by the installed copy:
 # asking moves macOS's record to the copy that asks (Kit/helpers.swift guards each with atPlace).
 rule "registrations asked about only in Kit/helpers.swift and the health command" \

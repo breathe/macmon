@@ -9,13 +9,76 @@ nonisolated public struct ProvableStatus: Codable, Sendable, Equatable {
     public var schema: String?
     public var at: String?
     public var level: String
-    public var reasons: [String]?
+    public var reasons: [Reason]?
+    // What passed and wrote where nothing was predicted, one line each: never part of the level.
+    public var notices: [Notice]?
     public var machine: Machine?
     public var repositories: [Repository]?
 
     nonisolated public struct Machine: Codable, Sendable, Equatable {
         public var held: [String]?
         public var waiting: [String]?
+        // Deployments whose verify command passed and wrote to its standard error.
+        public var noise: [Noise]?
+        // Requests for root on other machines that wait for this one's approval.
+        public var root_pending: [RootPending]?
+    }
+
+    // Why the level is what it is, a line each. v3 wrote lines; v4 writes `{kind, text}`, the kind
+    // saying what of `machine` or a repository it is, so what the popup shows structured (a request
+    // for root) isn't shown again as a line. Either is read, so neither version blanks the module.
+    nonisolated public struct Reason: Codable, Sendable, Equatable {
+        public var kind: String?
+        public var text: String
+
+        public init(_ text: String, kind: String? = nil) { self.text = text; self.kind = kind }
+
+        private enum Keys: String, CodingKey { case kind, text }
+
+        public init(from decoder: Decoder) throws {
+            if let text = try? decoder.singleValueContainer().decode(String.self) {
+                self.init(text)
+                return
+            }
+            let object = try decoder.container(keyedBy: Keys.self)
+            self.init(try object.decode(String.self, forKey: .text), kind: try object.decodeIfPresent(String.self, forKey: .kind))
+        }
+    }
+
+    // A notice: v3 a line, v4 `{text, log}`.
+    nonisolated public struct Notice: Codable, Sendable, Equatable {
+        public var text: String
+        public var log: String?
+
+        public init(_ text: String, log: String? = nil) { self.text = text; self.log = log }
+
+        private enum Keys: String, CodingKey { case text, log }
+
+        public init(from decoder: Decoder) throws {
+            if let text = try? decoder.singleValueContainer().decode(String.self) {
+                self.init(text)
+                return
+            }
+            let object = try decoder.container(keyedBy: Keys.self)
+            self.init(try object.decode(String.self, forKey: .text), log: try object.decodeIfPresent(String.self, forKey: .log))
+        }
+    }
+
+    nonisolated public struct RootPending: Codable, Sendable, Equatable {
+        public var host: String
+        public var id: String
+        public var command: String
+        public var asked_by: String?
+        public var expires: String?
+        // The command that approves it, from this Mac.
+        public var approve: String
+    }
+
+    // What a step that passed wrote to its standard error (`notices` says it in a line).
+    nonisolated public struct Noise: Codable, Sendable, Equatable {
+        public var deployment: String?
+        public var lines: Int?
+        public var log: String?
     }
 
     nonisolated public struct Repository: Codable, Sendable, Equatable {
@@ -46,6 +109,7 @@ nonisolated public struct ProvableStatus: Codable, Sendable, Equatable {
         public var why: String?
         public var failing_since: String?
         public var summary: String?
+        public var noise: Noise?
     }
 
     nonisolated public struct Cause: Codable, Sendable, Equatable {
@@ -98,7 +162,7 @@ nonisolated public struct ProvableStatus: Codable, Sendable, Equatable {
 
     public init(level: String, reasons: [String]? = nil) {
         self.level = level
-        self.reasons = reasons
+        self.reasons = reasons?.map { Reason($0) }
     }
 
     // What the reader publishes when there is no document to read.
@@ -106,6 +170,24 @@ nonisolated public struct ProvableStatus: Codable, Sendable, Equatable {
         ProvableStatus(level: ProvableStatus.unknown, reasons: [why])
     }
     static let unknown = "unknown"
+
+    // Each notice with the log that holds it all: v4 says it. v3 wrote `notices` from the machine's
+    // noise and then each repository's checks' noise, in that order, so the two lists pair up;
+    // when they don't, the notices are shown without their logs.
+    public var noticeLogs: [(text: String, log: String?)] {
+        let notices = self.notices ?? []
+        if notices.contains(where: { $0.log != nil }) { return notices.map { ($0.text, $0.log) } }
+        let noise = (self.machine?.noise ?? []) + (self.repositories ?? []).flatMap { ($0.checks ?? []).compactMap(\.noise) }
+        guard noise.count == notices.count else { return notices.map { ($0.text, nil) } }
+        return zip(notices, noise).map { ($0.text, $1.log) }
+    }
+
+    // The reasons the header lists: those of a kind the popup shows in a section of its own (v4's
+    // `root_pending`, shown with the command that approves it) are left out.
+    public var listedReasons: [String] {
+        let shown: Set<String> = (self.machine?.root_pending ?? []).isEmpty ? [] : ["root_pending"]
+        return (self.reasons ?? []).filter { !shown.contains($0.kind ?? "") }.map(\.text)
+    }
 
     public var failingChecks: Int {
         (self.repositories ?? []).reduce(0) { $0 + ($1.checks ?? []).filter { $0.level == "failing" }.count }

@@ -56,6 +56,56 @@ final class ProvableTests: XCTestCase {
         try renderSnapshot(ProvablePopupView(model: model), name: "provable-popup")
     }
 
+    // v3: requests for root waiting for this Mac, and notices (what passed and wrote where nothing
+    // was predicted), each with the log that holds it.
+    static let requestsAndNotices = """
+    {"schema":"provable.status.v3","at":"2026-12-21T05:09:13.728Z","level":"attention",
+     "reasons":["machine: root on max-framework: `nixos-rebuild switch`, asked by the nixos-home thread, waits for approval until 2026-12-21T05:39:13Z (provable root approve max-framework r7)"],
+     "notices":["macmon: verify passed and wrote 2 lines to standard error (see /tmp/verify.log)",
+                "mac-stats: build passed and wrote 1 line to standard error (see /tmp/build.log)"],
+     "machine":{"held":[],"waiting":[],
+      "noise":[{"deployment":"macmon","lines":2,"first":["warning"],"digest":"d","runs":1,"log":"/tmp/verify.log"}],
+      "root_pending":[{"host":"max-framework","id":"r7","command":"nixos-rebuild switch","asked_by":"the nixos-home thread",
+                       "expires":"2026-12-21T05:39:13Z","approve":"provable root approve max-framework r7"}]},
+     "repositories":[{"folder":"/Users/someone/mac-stats","level":"ok",
+      "checks":[{"check":"build","level":"ok","state":"Succeeded","run":"r1",
+                 "noise":{"lines":1,"first":["note"],"digest":"e","runs":3,"log":"/tmp/build.log"}}],
+      "takes":[],"running":[]}]}
+    """
+
+    func testDecodesRequestsAndNotices() throws {
+        let status = try JSONDecoder().decode(ProvableStatus.self, from: Data(Self.requestsAndNotices.utf8))
+        let request = try XCTUnwrap(status.machine?.root_pending?.first)
+        XCTAssertEqual(request.approve, "provable root approve max-framework r7")
+        XCTAssertNotNil(ProvableStatus.date(request.expires))
+        XCTAssertEqual(status.noticeLogs.map(\.log), ["/tmp/verify.log", "/tmp/build.log"])
+        // A notice the structured noise doesn't account for: the lines, without logs.
+        var newer = status
+        newer.notices?.append(.init("something a newer provable says"))
+        XCTAssertEqual(newer.noticeLogs.map(\.log), [nil, nil, nil])
+        // v3's reasons are all listed; a v4 reason of a kind shown in its own section is not.
+        XCTAssertEqual(status.listedReasons.count, 1)
+        let v4 = try JSONDecoder().decode(ProvableStatus.self, from: Data(Self.requestsAndNotices
+            .replacingOccurrences(of: "provable.status.v3", with: "provable.status.v4")
+            .replacingOccurrences(of: #""reasons":["machine: root on"#, with: #""reasons":[{"kind":"repository","text":"mac-stats: x"},{"kind":"root_pending","text":"machine: root on"#)
+            .replacingOccurrences(of: #"r7)"],"#, with: #"r7)"}],"#)
+            .replacingOccurrences(of: #""notices":["macmon: verify passed and wrote 2 lines to standard error (see /tmp/verify.log)","#,
+                                  with: #""notices":[{"text":"macmon: verify passed","log":"/tmp/v4.log"},"#)
+            .replacingOccurrences(of: #""mac-stats: build passed and wrote 1 line to standard error (see /tmp/build.log)"],"#,
+                                  with: #"{"text":"mac-stats: build passed"}],"#).utf8))
+        XCTAssertEqual(v4.listedReasons, ["mac-stats: x"])
+        XCTAssertEqual(v4.noticeLogs.map(\.log), ["/tmp/v4.log", nil])
+        // Notices never colour anything: the level is provable's.
+        XCTAssertEqual(Provable.color(status.level), .systemOrange)
+    }
+
+    @MainActor
+    func testPopupRendersRequestsAndNotices() throws {
+        let model = ProvablePopupModel()
+        model.status = try JSONDecoder().decode(ProvableStatus.self, from: Data(Self.requestsAndNotices.utf8))
+        try renderSnapshot(ProvablePopupView(model: model), name: "provable-popup-requests")
+    }
+
     // provable writes the document beside the file and renames it over (the inode changes): the
     // reader sees each one, by watching the folder, and says when there is none.
     func testReaderFollowsEachPublishedDocument() throws {
