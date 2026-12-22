@@ -64,6 +64,7 @@
       };
     in
     {
+      provable.project = "macmon"; # named in what a machine signs, so a follower can refuse another project's
       provable.checks.${system} = {
         # CLAUDE.md's invariants that the source can show (no power control outside keep-awake,
         # no SMC writes, no spawned tools, no phone-home), searched for on every commit. Not a
