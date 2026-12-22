@@ -132,21 +132,21 @@ say(f"{s.get('millionInstructionsPerSecond') or 0:.1f} M instr/s (budget {budget
 print(f"macmon at rest: {s.get('millionInstructionsPerSecond') or 0:.1f} M instructions/s (budget {budget_instructions}), "
       f"{s['cpuPercent']:.2f}% CPU (budget {budget_cpu}), peak {s['peakCPUPercent']:.2f}%, "
       f"{s.get('wakeupsPerSecond') or 0:.1f} wakeups/s (budget {budget_wakeups}), {s['footprintMax'] / 1e6:.0f} MB")
-# The reading as measure events on provable's channel (`PROVABLE_EVENTS`), pass or fail, so a
-# `Measure: <name> down` claim is judged from readings; names stay the same from run to run. No
+# The reading as metric events on provable's channel (`PROVABLE_EVENTS`), pass or fail, so a
+# `Metric: <name> down` claim is judged from readings; names stay the same from run to run. No
 # channel (run by hand): nothing is sent.
 import fcntl, os, time
 channel = os.environ.get("PROVABLE_EVENTS")
 if channel:
-    measures = [("million_instructions_per_second", s.get("millionInstructionsPerSecond"), "M/s"),
-                ("cpu_percent", s["cpuPercent"], "%"),
-                ("wakeups_per_second", s.get("wakeupsPerSecond"), "/s")]
+    metrics = [("million_instructions_per_second", s.get("millionInstructionsPerSecond"), "M/s"),
+               ("cpu_percent", s["cpuPercent"], "%"),
+               ("wakeups_per_second", s.get("wakeupsPerSecond"), "/s")]
     with open(channel, "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        for name, value, unit in measures:
+        for name, value, unit in metrics:
             if value is None: continue
             f.write(json.dumps({"at_ms": int(time.time() * 1000),
-                                "event": {"kind": "measure", "name": name, "value": round(value, 3), "unit": unit}}) + "\n")
+                                "event": {"kind": "metric", "name": name, "value": round(value, 3), "unit": unit}}) + "\n")
         f.flush()
         fcntl.flock(f, fcntl.LOCK_UN)
 for p in recording["processes"]:

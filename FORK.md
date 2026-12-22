@@ -336,9 +336,9 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   own child: `due` runs from a launch agent with `ProcessType` Background, and a child inherits
   that throttling, which read as 1.5–1.9% CPU and 11–13 wakeups/s for the same build that
   measured 0.6–1.2% and 6–9 launched normally (Dec 9, 2026); the installed app runs interactive.
-  Each reading, pass or fail, is also sent as provable measure events
+  Each reading, pass or fail, is also sent as provable metric events
   (`million_instructions_per_second`, `cpu_percent`, `wakeups_per_second`), so a commit's
-  `Measure: <name> down` claim is judged from the readings at its parent and at it.
+  `Metric: <name> down` claim is judged from the readings at its parent and at it.
 - **Built and tested through provable** (`flake.nix`, `Kit/provable/`): host-process checks that
   run `/usr/bin/xcodebuild`. `build` (Debug, signed, 20 s clean, about 5 s after a one-file edit)
   keeps DerivedData in the `debug` slot (560 MB) and stores the products (45 MB) as its

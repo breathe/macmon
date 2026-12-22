@@ -91,8 +91,8 @@ measured=$pid
 stop_copy
 census || exit 1
 
-# The verdict: the view open in every sample, the reading as measure events, and the budget
-# (Kit/provable/view_budget: `<view> <measure> <limit>` lines; none for this view: only reported).
+# The verdict: the view open in every sample, the reading as metric events, and the budget
+# (Kit/provable/view_budget: `<view> <metric> <limit>` lines; none for this view: only reported).
 /usr/bin/python3 - "$OUT/recording.json" "$measured" "$view" Kit/provable/view_budget "$not_now" "$summary" <<'PY'
 import fcntl, json, os, sys, time
 recording, pid, view = json.load(open(sys.argv[1])), int(sys.argv[2]), sys.argv[3]
@@ -121,7 +121,7 @@ if channel:
         for name, value in reading.items():
             if value is None: continue
             f.write(json.dumps({"at_ms": int(time.time() * 1000),
-                                "event": {"kind": "measure", "name": name, "value": round(value, 3), "unit": units[name]}}) + "\n")
+                                "event": {"kind": "metric", "name": name, "value": round(value, 3), "unit": units[name]}}) + "\n")
         f.flush()
         fcntl.flock(f, fcntl.LOCK_UN)
 budget = {}
