@@ -45,10 +45,10 @@
       },
       "locked": {
         "lastModified": 1797935842,
-        "narHash": "sha256-S4f41D9amGYu1Slgq/u0zBo5pjqxv9k+E5J5ivx16g8=",
+        "narHash": "sha256-E/fiKcWYFfIPuFc/iombKDV63IxfJuiL6nmNQWI7wz4=",
         "ref": "refs/heads/main",
-        "rev": "035b913624b7306788c6a0ddb556c26383e81b1c",
-        "revCount": 471,
+        "rev": "fdc550ed90297c33410c14c28d4c7a948ee5cc14",
+        "revCount": 473,
         "type": "git",
         "url": "https://github.com/breathe/provable"
       },
