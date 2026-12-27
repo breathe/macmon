@@ -210,12 +210,6 @@
       provable.targets.main.channelCosigner = "this-machine-pq";
       provable.targets.main.channelKeys = import ./Kit/provable/channel-keys.nix;
 
-      provable.targets.main.checks.${system} = [
-        "build"
-        "invariants"
-        "release"
-        "toolchain"
-        "unit_tests"
-      ];
+      provable.targets.main.systems = [ system ];
     };
 }
