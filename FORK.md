@@ -345,7 +345,7 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   outputs; `unit_tests` runs the hosted tests on a writable copy (77 tests, 17 s). Unchanged
   inputs reuse the pass in 0 s. The checks restore the real `HOME` (automatic signing finds the
   login keychain through it, and Xcode's per-user caches stay shared) and pin the host Xcode in
-  `Kit/provable/toolchain`, since provable's keys can't see the host. A signed app stored with
+  `Kit/provable/xcode`, since provable's keys can't see the host. A signed app stored with
   `nix store add` still verifies and launches. One build folder per configuration: `install.sh`
   installs the `release` check's output (its `release` slot replaced
   `macmon-install.noindex`), and one-off xcodebuild runs go through a check's slot

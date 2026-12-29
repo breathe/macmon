@@ -12,19 +12,19 @@
       pkgs = nixpkgs.legacyPackages.${system};
 
       # Every check here runs the host's Xcode (`host`: caller's HOME, so automatic signing finds
-      # the login keychain; PATH /usr/bin:/bin:/usr/sbin:/sbin) and needs `toolchain` to have
+      # the login keychain; PATH /usr/bin:/bin:/usr/sbin:/sbin) and needs `xcode` to have
       # passed in the same run, so none runs under an Xcode its key doesn't name.
       xcodeCheck =
         attrs:
         provable.lib.check (
           {
             host = true;
-            needs = [ "toolchain" ];
+            needs = [ "xcode" ];
           }
           // attrs
         );
 
-      # What a build reads: the project and its sources, not the docs. Kit/provable/toolchain pins
+      # What a build reads: the project and its sources, not the docs. Kit/provable/xcode pins
       # the host's Xcode, so an upgrade changes this and runs the checks again.
       src = lib.fileset.toSource {
         root = ./.;
@@ -50,7 +50,7 @@
         root = ./.;
         fileset = lib.fileset.unions [
           (lib.fileset.difference ./Kit (lib.fileset.unions [ ./Kit/provable ./Kit/scripts ]))
-          ./Kit/provable/toolchain
+          ./Kit/provable/xcode
           ./Kit/scripts/generate-menu-bar-icon.sh
           ./Kit/scripts/uninstall.sh # bundled as a resource
           ./Modules
@@ -83,18 +83,12 @@
           timeout = 60;
         };
 
-        # The Xcode pin, observed on every run (cheap): fails when this Mac's Xcode or SDK isn't
-        # what Kit/provable/toolchain says; `provable update toolchain` rewrites it.
-        toolchain = provable.lib.check {
-          command = [ ./Kit/provable/toolchain.sh ];
-          inputs = lib.fileset.toSource {
-            root = ./.;
-            fileset = ./Kit/provable/toolchain;
-          };
-          generates = "GENERATED";
-          always = true;
-          host = true;
-          timeout = 60;
+        # Observed on every run: fails when this Mac's Xcode is not the one Kit/provable/xcode
+        # names; `provable update xcode` rewrites it.
+        xcode = provable.lib.xcode {
+          inherit pkgs;
+          root = ./.;
+          file = "Kit/provable/xcode";
         };
 
         # Debug build of the app and its test bundles. DerivedData lives in the `debug` cache

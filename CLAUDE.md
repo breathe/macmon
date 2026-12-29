@@ -109,10 +109,10 @@ Build and test through **provable** (`flake.nix`, `Kit/provable/`), never with a
 
 ```sh
 nix run --inputs-from . provable#provable -- admit main       # HEAD: prove, judge, publish the channel (clean tree)
-nix run --inputs-from . provable#provable -- prove            # toolchain, invariants, build, release, unit_tests
+nix run --inputs-from . provable#provable -- prove            # xcode, invariants, build, release, unit_tests
 nix run --inputs-from . provable#provable -- prove idle_cost  # the at-rest measurement, only when named
 nix run --inputs-from . provable#provable -- admit --only-judge main  # did this commit pass? Runs nothing (publishes when it did)
-nix run --inputs-from . provable#provable -- update toolchain  # after an Xcode upgrade; commit it
+nix run --inputs-from . provable#provable -- update xcode      # after an Xcode upgrade; commit it
 # one-off xcodebuild in a check's slot (a single test, say); unrecorded:
 nix run --inputs-from . provable#provable -- run build -- Kit/provable/xcodebuild.sh \
   test -scheme Stats -only-testing:Tests/GPUTests
@@ -123,9 +123,9 @@ under `~/.cache/provable` (one capped folder; an edit rebuilds in about 5 s) and
 products as its outputs; `unit_tests` runs the Tests target against them; `release` builds the
 Release app in the `release` slot.
 Unchanged inputs reuse the earlier pass without running. The checks run the host's Xcode
-(`host = true`: real HOME for signing), which the key can't see: `Kit/provable/toolchain` pins its
-build and SDK, the `toolchain` check compares it with this Mac on every run (the others need it),
-and `provable update toolchain` rewrites it; committing that moves the keys. `idle_cost` records
+(`host = true`: real HOME for signing), which the key can't see: `Kit/provable/xcode` pins its
+build, the `xcode` check compares it with this Mac on every run (the others need it),
+and `provable update xcode` rewrites it; committing that moves the keys. `idle_cost` records
 the Release app at rest with default settings and fails over `Kit/provable/budget` (invariant 10).
 It measures only while nobody is at the Mac (display on, screen unlocked, no input for a minute
 and none during the recording); otherwise it exits 75, "not now" (`notNow`), which is no failure.
