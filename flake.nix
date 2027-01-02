@@ -16,13 +16,11 @@
       # passed in the same run, so none runs under an Xcode its key doesn't name.
       xcodeCheck =
         attrs:
-        provable.lib.check (
-          {
-            host = true;
-            needs = [ "xcode" ];
-          }
-          // attrs
-        );
+        {
+          host = true;
+          needs = [ "xcode" ];
+        }
+        // attrs;
 
       # What a build reads: the project and its sources, not the docs. Kit/provable/xcode pins
       # the host's Xcode, so an upgrade changes this and runs the checks again.
@@ -69,7 +67,7 @@
         # CLAUDE.md's invariants that the source can show (no power control outside keep-awake,
         # no SMC writes, no spawned tools, no phone-home), searched for on every commit. Not a
         # host check: it runs confined, with grep from nixpkgs.
-        invariants = provable.lib.check {
+        invariants = {
           command = [
             "${
               pkgs.writeShellApplication {
@@ -160,7 +158,7 @@
         };
 
         # The views view_cost measures, one file each (Kit/provable/views.sh).
-        views = provable.lib.check {
+        views = {
           command = [ ./Kit/provable/views.sh ];
           inputs = lib.fileset.toSource {
             root = ./.;
@@ -192,18 +190,19 @@
         };
       };
 
-      # Each admitted commit's Release app, published on refs/provable/channel/main for the Mac's
-      # home-manager config to follow (FORK.md, "Deployed from provable's channel").
-      provable.targets.main.channel.${system} = { macmon = "release"; };
-      # Each admission is pushed to GitHub (breathe/macmon) before the local channel ref moves.
-      provable.targets.main.channelRemote = "origin";
-      # Signed as provable's own channel is: by a key this Mac's Secure Enclave holds, and
-      # co-signed by a post-quantum (ML-DSA-65) one it also holds. Without them the gate
-      # admits but doesn't publish. The routes (PROVABLE_AUTHORITIES) say where the keys are.
-      provable.targets.main.channelAuthority = "this-machine";
-      provable.targets.main.channelCosigner = "this-machine-pq";
-      provable.targets.main.channelKeys = import ./Kit/provable/channel-keys.nix;
-
-      provable.targets.main.systems = [ system ];
+      provable.targets.main = {
+        systems = [ system ];
+        # Each admission is pushed to GitHub (breathe/macmon) before the local channel ref moves.
+        remote = "origin";
+        channel = {
+          # Each admitted commit's Release app, published on refs/provable/channel/main for the
+          # Mac's home-manager config to follow (FORK.md, "Deployed from provable's channel").
+          offers.${system}.macmon = "release";
+          # Signed as provable's own channel is: by a key this Mac's Secure Enclave holds, and
+          # co-signed by a post-quantum (ML-DSA-65) one it also holds. Without them the gate
+          # admits but doesn't publish. The routes (PROVABLE_AUTHORITIES) say where the keys are.
+          keys = import ./Kit/provable/channel-keys.nix;
+        };
+      };
     };
 }

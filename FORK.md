@@ -133,7 +133,7 @@ used by `isNewestVersion` moved to `Kit/helpers.swift`.
   app then shows "Start at login: by launch agent ..." and drops its own login item
   (`LaunchAtLogin.agent`, `MACMON_LAUNCH_AGENT`). SIGTERM now quits like Quit, saving the database.
   Since Dec 2026 the channel lives on GitHub (`breathe/macmon`; the gate pushes it before
-  the local ref moves, `channelRemote`) and is signed as provable's own: each channel commit by a
+  the local ref moves, `remote`) and is signed as provable's own: each channel commit by a
   key this Mac's Secure Enclave holds, and co-signed (`channel.sig`) by a post-quantum ML-DSA-65
   key it also holds (`Kit/provable/channel-keys.nix`; routes `this-machine`,
   `this-machine-pq`). The follower requires both (`signedBy`). `provable admit main` checks,
